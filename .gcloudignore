@@ -1,7 +1,10 @@
 .gcloudignore
 .git/
 .gitignore
+.env
+.env.*
 .venv/
+.pytest_cache/
 __pycache__/
 *.pyc
 .agent/
