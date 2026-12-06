@@ -115,6 +115,7 @@ class ConstraintSpec(BaseModel):
     )
     glidepath_enabled: bool = Field(default=True)
     archetype_name: str | None = Field(default=None)
+    optimization_method: str = Field(default="bl_mvo")
 
     @field_validator("tickers", "excluded_tickers", "liquid_tickers", mode="before")
     @classmethod

@@ -31,7 +31,14 @@ from core.ips.intake import (
 from core.ips.pdf_export import generate_ips_pdf
 from core.ips.presets import PERSONA_PRESETS, PersonaPreset, get_preset_by_name
 from core.ips.rebalancer import compute_drift_and_rebalance
+from core.signals.contracts import SignalBusSnapshot
 from core.signals.funnel import evaluate_universe_funnel
+from core.solver.contracts import (
+    SOLVER_DISPLAY_NAMES,
+    OptimizationRequest,
+    SolverMethod,
+)
+from core.solver.runner import build_asset_metadata_from_snapshot, solve_portfolio
 from db.repository import (
     create_client,
     create_ips_version,
@@ -77,19 +84,37 @@ def _render_conflict_banners(conflicts: list[ConflictFlag]) -> None:
             st.info(body)
 
 
-def _solve_saa_weights(profile: RRTTLLUProfile, spec: ConstraintSpec) -> tuple[dict[str, float], str]:
-    """Solve Strategic Asset Allocation weights via live engine, with graceful offline fallback."""
+def _solve_saa_weights(
+    profile: RRTTLLUProfile,
+    spec: ConstraintSpec,
+    snapshot: SignalBusSnapshot | None = None,
+) -> tuple[dict[str, float], str]:
+    """Solve Strategic Asset Allocation weights via governing modular solver, with graceful fallback."""
     eligible = spec.effective_tickers()
     if len(eligible) < 2:
         raise OptimizationError("At least 2 non-excluded tickers are required to solve an SAA.")
 
     try:
         bundle, _ = load_market_data(tuple(spec.tickers), lookback_years=spec.lookback_years)
-        stats = compute_return_stats(bundle.asset_prices, use_ledoit_wolf=spec.use_ledoit_wolf)
-        result = optimize_from_constraint_spec(stats=stats, spec=spec)
-        weights = {t: round(float(w), 6) for t, w in result.weights.items() if float(w) > 1e-5}
-        return weights, f"Solved via SLSQP ({result.name}, Sharpe {result.sharpe_ratio:.2f}, Vol {result.volatility:.1%})"
-    except (DataValidationError, OptimizationError) as exc:
+        daily_rets = bundle.asset_prices.pct_change().dropna(how="any")
+        method = SolverMethod(profile.optimization_method)
+        meta = build_asset_metadata_from_snapshot(list(bundle.asset_prices.columns), snapshot)
+        req = OptimizationRequest(
+            tickers=list(bundle.asset_prices.columns),
+            asset_metadata=meta,
+            returns_df=daily_rets,
+            risk_free_rate=spec.risk_free_rate,
+            spec=spec,
+            method=method,
+            signal_snapshot=snapshot,
+        )
+        res = solve_portfolio(req)
+        weights = {t: round(float(w), 6) for t, w in res.weights.items() if float(w) > 1e-5}
+        return (
+            weights,
+            f"Solved via {res.display_name} (Sharpe {res.sharpe_ratio:.2f}, Vol {res.annualized_vol:.1%})",
+        )
+    except (DataValidationError, OptimizationError, ValueError) as exc:
         eq = round(1.0 / len(eligible), 6)
         weights = {t: eq for t in eligible}
         return weights, f"Used equal-weight fallback across eligible assets ({exc})"
@@ -150,6 +175,11 @@ def _apply_profile_to_widget_state(prefix: str, prof: RRTTLLUProfile) -> None:
     st.session_state[f"{prefix}_slippage_bps"] = float(prof.est_slippage_bps)
     st.session_state[f"{prefix}_no_trade_buf"] = float(prof.no_trade_buffer_pct)
     st.session_state[f"{prefix}_cadence"] = prof.rebalance_cadence
+    st.session_state[f"{prefix}_opt_method"] = (
+        prof.optimization_method
+        if prof.optimization_method in {m.value for m in SolverMethod}
+        else SolverMethod.BL_MVO.value
+    )
     st.session_state[f"{prefix}_universe_raw"] = ", ".join(prof.investment_universe)
     st.session_state[f"{prefix}_excluded_raw"] = ", ".join(prof.excluded_tickers)
     st.session_state[f"{prefix}_conc_ticker"] = prof.concentrated_holding_ticker or ""
@@ -387,6 +417,7 @@ def render_ips_workbench() -> None:
             rebalance_cadence=st.session_state.get(f"{prefix}_cadence", saved_profile.rebalance_cadence),
             glidepath_enabled=bool(st.session_state.get(f"{prefix}_glidepath_enabled", saved_profile.glidepath_enabled)),
             archetype_name=saved_profile.archetype_name,
+            optimization_method=str(st.session_state.get(f"{prefix}_opt_method", saved_profile.optimization_method)),
         )
 
     live_profile = _build_live_profile_from_state()
@@ -711,6 +742,12 @@ def render_ips_workbench() -> None:
                 key=f"{prefix}_cadence",
             )
             st.selectbox(
+                "Governing Optimization Method",
+                options=[m.value for m in SolverMethod],
+                format_func=lambda k: SOLVER_DISPLAY_NAMES[SolverMethod(k)],
+                key=f"{prefix}_opt_method",
+            )
+            st.selectbox(
                 "Optimization Objective",
                 options=["Max Sharpe", "Min Variance", "Target Return"],
                 key=f"{prefix}_objective_mode",
@@ -764,7 +801,7 @@ def render_ips_workbench() -> None:
                             update={"investment_universe": funnel.active_tickers[:20]}
                         )
                     new_spec, new_conflicts = compile_ips_to_constraints(profile_to_save)
-                    solved_weights, solve_msg = _solve_saa_weights(profile_to_save, new_spec)
+                    solved_weights, solve_msg = _solve_saa_weights(profile_to_save, new_spec, snapshot=snapshot)
 
                     with get_session() as s:
                         created = create_ips_version(

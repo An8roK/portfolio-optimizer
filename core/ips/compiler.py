@@ -134,6 +134,7 @@ def compile_ips_to_constraints(
         rebalance_cadence=profile.rebalance_cadence,
         glidepath_enabled=profile.glidepath_enabled,
         archetype_name=profile.archetype_name,
+        optimization_method=profile.optimization_method,
     )
 
     conflicts = detect_policy_conflicts(profile, compiled_spec=spec)

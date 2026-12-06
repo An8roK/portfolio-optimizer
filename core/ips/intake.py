@@ -109,6 +109,7 @@ class RRTTLLUProfile(BaseModel):
     rebalance_cadence: RebalanceCadence = Field(default="Quarterly")
     glidepath_enabled: bool = Field(default=True)
     archetype_name: str | None = Field(default=None)
+    optimization_method: str = Field(default="bl_mvo")
 
     @field_validator("investment_universe", "excluded_tickers", mode="before")
     @classmethod

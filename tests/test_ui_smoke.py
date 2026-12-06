@@ -65,7 +65,13 @@ def test_all_three_pages_render_without_exceptions(monkeypatch) -> None:
     at_sig.run()
     assert not at_sig.exception, f"Signal Bus page raised exception: {at_sig.exception}"
 
-    # 3. Stage 3: Quant Optimizer Sandbox
-    at_opt = AppTest.from_file(str(ROOT / "pages" / "quant_sandbox.py"), default_timeout=20)
-    at_opt.run()
-    assert not at_opt.exception, f"Quant Optimizer raised exception: {at_opt.exception}"
+    # 3. Stage 3: Quant Optimizer — Standalone Sandbox Mode
+    at_opt_free = AppTest.from_file(str(ROOT / "pages" / "quant_sandbox.py"), default_timeout=25)
+    at_opt_free.run()
+    assert not at_opt_free.exception, f"Quant Optimizer (Standalone) raised exception: {at_opt_free.exception}"
+
+    # 4. Stage 3: Quant Optimizer — Mandate Mode (preset context)
+    at_opt_mandate = AppTest.from_file(str(ROOT / "pages" / "quant_sandbox.py"), default_timeout=25)
+    at_opt_mandate.session_state["stage3_operating_mode"] = "Mandate Mode"
+    at_opt_mandate.run()
+    assert not at_opt_mandate.exception, f"Quant Optimizer (Mandate) raised exception: {at_opt_mandate.exception}"
