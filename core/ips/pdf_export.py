@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Iterable
 
+import pandas as pd
 from fpdf import FPDF
 
 from core.engine.contracts import ConstraintSpec
@@ -17,6 +18,51 @@ if TYPE_CHECKING:
     from core.signals.contracts import SignalBusSnapshot
     from core.signals.funnel import UniverseFunnelResult
     from core.solver.contracts import HorseRaceResult
+
+
+_SOLVER_SHORT_LABELS: dict[str, str] = {
+    "bl_mvo": "BL MVO",
+    "classic_mvo": "Classic MVO",
+    "gmv": "GMV",
+    "risk_parity": "Risk Parity",
+    "hrp": "HRP",
+    "reverse_mvo": "Reverse MVO",
+}
+
+
+def _format_solver_label(code: str) -> str:
+    """Format internal solver registry keys into clean institutional labels."""
+    clean = str(code or "").strip().lower()
+    if clean in _SOLVER_SHORT_LABELS:
+        return _SOLVER_SHORT_LABELS[clean]
+    return clean.replace("_", " ").upper() or "BL MVO"
+
+
+def _fit_cell_text(pdf: FPDF, text: str, col_width: float) -> str:
+    """Trim text using actual Helvetica font metrics only when it exceeds cell width."""
+    txt = _safe_text(text)
+    max_w = max(col_width - 2.2, 4.0)
+    if pdf.get_string_width(txt) <= max_w:
+        return txt
+    ellipsis = ".."
+    while len(txt) > 2 and pdf.get_string_width(txt + ellipsis) > max_w:
+        txt = txt[:-1]
+    return txt.rstrip() + ellipsis
+
+
+def _format_veto_disposition(audit_row: Any) -> str:
+    """Render concise, unclipped credit-veto disposition text for Section 2.4."""
+    tier = getattr(audit_row, "distress_tier", None)
+    pd_12m = getattr(audit_row, "pd_12m", None)
+    if tier:
+        base = f"Vetoed: Credit {str(tier).upper()}"
+        if pd_12m is not None:
+            return f"{base} (PD {float(pd_12m):.1%})"
+        return base
+    raw = str(getattr(audit_row, "reason", "") or "").strip()
+    if "UNSCORED" in raw.upper():
+        return "Vetoed: Credit UNSCORED"
+    return raw or "Vetoed by Credit Gate"
 
 
 def _safe_text(text: str) -> str:
@@ -379,10 +425,7 @@ def _draw_table(
         else:
             fill = False
         for w, val, al in zip(widths, row, col_aligns):
-            max_chars = max(int(w * 0.56), 6)
-            txt = _safe_text(val)
-            if len(txt) > max_chars:
-                txt = txt[: max_chars - 2] + ".."
+            txt = _fit_cell_text(pdf, str(val), w)
             pdf.cell(w, 5.6, txt, border=1, fill=fill, align=al)
         pdf.ln()
 
@@ -504,7 +547,7 @@ def generate_executive_dossier_pdf(
         ["Return Objective", f"{profile.target_annual_return:.2%} annualized ({profile.objective_mode})", "Max Acceptable DD", f"{profile.max_acceptable_drawdown:.1%}"],
         ["Eligible Asset Classes", ", ".join(profile.eligible_asset_classes), "Eligible Markets", ", ".join(profile.eligible_markets)],
         ["Credit Veto Gate", f"Exclude {profile.credit_veto_tier}", "Satellite Sleeve", f"Max {profile.max_satellite_holdings} names · <= {profile.satellite_sleeve_cap_pct:.0f}%"],
-        ["Governing Solver", profile.optimization_method.upper(), "Execution Friction", f"{spec.est_slippage_bps:.0f} bps slip · {spec.no_trade_buffer_pct:.1f}% buf"],
+        ["Governing Solver", _format_solver_label(profile.optimization_method), "Execution Friction", f"{spec.est_slippage_bps:.0f} bps slip · {spec.no_trade_buffer_pct:.1f}% buf"],
         ["Annual Flows", f"+${profile.annual_contribution:,.0f} / -${profile.annual_withdrawal:,.0f}", "12M Liquidity Need", f"${profile.near_term_cash_need_12m:,.0f} ({profile.emergency_reserve_pct:.0%} reserve)"],
     ]
     _draw_table(
@@ -533,18 +576,38 @@ def generate_executive_dossier_pdf(
         )
         pdf.set_text_color(*_DARK)
     else:
-        c_rows = [
-            [flag.severity, flag.category, flag.title, flag.recommendation]
-            for flag in conflict_list[:5]
-        ]
-        _draw_table(
-            pdf,
-            headers=["Severity", "Category", "Policy Conflict Finding", "Governance Recommendation"],
-            widths=[18, 28, 62, 82],
-            rows=c_rows,
-            aligns=["C", "L", "L", "L"],
-            font_size=7.6,
-        )
+        for flag in conflict_list[:4]:
+            sev = str(flag.severity).upper()
+            accent = _CRIMSON if sev == "HIGH" else (_AMBER if sev == "MEDIUM" else _BLUE)
+            y_start = pdf.get_y()
+            pdf.set_xy(13.0, y_start + 1.0)
+            pdf.set_font("Helvetica", "B", 8.0)
+            pdf.set_text_color(*accent)
+            pdf.multi_cell(
+                185.0,
+                4.2,
+                _safe_text(f"[{sev}] {flag.title} ({flag.category})"),
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
+            pdf.set_x(13.0)
+            pdf.set_font("Helvetica", "", 7.6)
+            pdf.set_text_color(*_DARK)
+            pdf.multi_cell(
+                185.0,
+                4.0,
+                _safe_text(f"Finding: {flag.detail}  Recommendation: {flag.recommendation}"),
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
+            y_end = pdf.get_y() + 1.2
+            # Draw bordered card outline and colored left severity bar around wrapped text.
+            pdf.set_draw_color(*_BORDER)
+            pdf.rect(10.0, y_start, 190.0, y_end - y_start, style="D")
+            pdf.set_fill_color(*accent)
+            pdf.rect(10.0, y_start, 1.8, y_end - y_start, style="F")
+            pdf.set_xy(10.0, y_end + 1.5)
+        pdf.set_text_color(*_DARK)
 
     _dossier_heading(pdf, "1.3 Subtractive Universe Funnel (220 Bus Assets -> Active Mandate Basket)")
     if funnel_result is not None and funnel_result.stages:
@@ -680,11 +743,11 @@ def generate_executive_dossier_pdf(
         veto_rows = [
             [
                 v.ticker,
-                v.market_label[:6],
-                (v.sector_or_sleeve or str(v.dropped_at_stage or ""))[:22],
+                v.market_label[:8],
+                (v.sector_or_sleeve or str(v.dropped_at_stage or ""))[:24],
                 f"{v.composite_alpha_z:+.2f}" if v.composite_alpha_z is not None else "-",
                 f"{v.factor_coverage_pct:.0f}%" if v.factor_coverage_pct is not None else "-",
-                v.reason[:36],
+                _format_veto_disposition(v),
             ]
             for v in funnel_result.audit_rows
             if v.status == "FILTERED_OUT"
@@ -698,7 +761,7 @@ def generate_executive_dossier_pdf(
             _draw_table(
                 pdf,
                 headers=["Ticker", "Mkt", "Sector / Gate", "Alpha Z", "Cov %", "Disposition / Veto Reason"],
-                widths=[24, 14, 42, 18, 16, 76],
+                widths=[22, 14, 42, 17, 15, 80],
                 rows=combined_rows,
                 aligns=["C", "C", "L", "R", "R", "L"],
                 font_size=7.6,
@@ -784,7 +847,7 @@ def generate_executive_dossier_pdf(
             190,
             5.2,
             _safe_text(
-                f"Active governing optimization engine: {profile.optimization_method.upper()} with "
+                f"Active governing optimization engine: {_format_solver_label(profile.optimization_method)} with "
                 f"Ledoit-Wolf analytical shrinkage covariance, +/-{spec.taa_tilt_budget_pct:.0f}% TAA tilt budget, "
                 f"{spec.est_slippage_bps:.0f} bps turnover friction model, and {spec.no_trade_buffer_pct:.1f}% no-trade buffer."
             ),
@@ -847,7 +910,7 @@ def generate_executive_dossier_pdf(
         d_rows = [
             [
                 str(d.get("decision_date", "")),
-                str(d.get("solver_method", "")).upper(),
+                _format_solver_label(str(d.get("solver_method", ""))),
                 "OVERRIDE" if d.get("override_flag") else "PURE",
                 f"{float(d.get('override_l1_delta', 0.0)):.1%}",
                 f"{float(d.get('est_friction_bps', 0.0)):.1f}",
@@ -919,3 +982,160 @@ def generate_executive_dossier_pdf(
     pdf.cell(95, 6, "Chief Investment Officer / IC: ________________________", new_x="LMARGIN", new_y="NEXT")
 
     return bytes(pdf.output())
+
+
+def build_complete_executive_dossier_pdf(
+    client_name: str,
+    persona_tag: str,
+    version_num: int,
+    status: str,
+    profile: RRTTLLUProfile,
+    spec: ConstraintSpec,
+    conflicts: Iterable[ConflictFlag],
+    funnel_result: UniverseFunnelResult | None = None,
+    snapshot: SignalBusSnapshot | None = None,
+    prices_df: pd.DataFrame | None = None,
+    spy_series: pd.Series | None = None,
+    macro_history_df: pd.DataFrame | None = None,
+    spread_history_df: pd.DataFrame | None = None,
+    policy_weights: dict[str, float] | None = None,
+    target_weights: dict[str, float] | None = None,
+    decisions: list[dict[str, Any]] | None = None,
+    shadow_metrics: ShadowNavMetrics | None = None,
+    horse_race: HorseRaceResult | None = None,
+    walkforward_result: WalkForwardResult | None = None,
+) -> bytes:
+    """Build a 100% complete 4-page Executive Dossier PDF, auto-populating Horse Race & Walk-Forward.
+
+    Pure Python (zero Streamlit calls) so it is safe to execute inside a lazy `st.download_button(data=...)`
+    callable outside `ScriptRunContext` after pre-capturing plain-Python DataFrames.
+    """
+    from core.backtest.walkforward import WalkForwardConfig, run_causal_walkforward
+    from core.solver.contracts import OptimizationRequest, SolverMethod
+    from core.solver.runner import (
+        build_asset_metadata_from_snapshot,
+        run_solver_horse_race,
+        select_mandate_solver_universe,
+    )
+
+    resolved_hr = horse_race
+    resolved_wf = walkforward_result
+    resolved_pol = dict(policy_weights) if policy_weights else {}
+    resolved_tgt = dict(target_weights) if target_weights else {}
+
+    has_prices = prices_df is not None and not prices_df.empty and len(prices_df) >= 30
+    if has_prices:
+        assert prices_df is not None
+        px = prices_df.copy()
+        px.index = pd.to_datetime(px.index).tz_localize(None)
+        px = px.sort_index()
+
+        # 1. Auto-compute 6-Method Solver Horse Race if not already supplied.
+        if resolved_hr is None:
+            try:
+                if funnel_result is not None and funnel_result.active_count >= 2:
+                    candidate_tkrs = select_mandate_solver_universe(funnel_result, max_assets=24)
+                else:
+                    candidate_tkrs = list(spec.effective_tickers())
+                hr_tkrs = [t for t in candidate_tkrs if t in px.columns]
+                if len(hr_tkrs) < 2:
+                    hr_tkrs = [c for c in px.columns if c != "SPY"][:12]
+                if len(hr_tkrs) >= 2:
+                    ret_slice = px[hr_tkrs].tail(252 * 3).pct_change().dropna(how="any")
+                    if len(ret_slice) < 30:
+                        ret_slice = px[hr_tkrs].tail(252 * 3).pct_change().dropna(how="all").fillna(0.0)
+                    if len(ret_slice) >= 20:
+                        try:
+                            primary_m = SolverMethod(profile.optimization_method)
+                        except ValueError:
+                            primary_m = SolverMethod.BL_MVO
+                        hr_meta = build_asset_metadata_from_snapshot(hr_tkrs, snapshot)
+                        resolved_hr = run_solver_horse_race(
+                            OptimizationRequest(
+                                tickers=hr_tkrs,
+                                asset_metadata=hr_meta,
+                                returns_df=ret_slice,
+                                risk_free_rate=float(spec.risk_free_rate),
+                                spec=spec,
+                                method=primary_m,
+                                signal_snapshot=snapshot,
+                            )
+                        )
+                        if not resolved_pol and "reverse_mvo" in resolved_hr.results:
+                            resolved_pol = dict(resolved_hr.results["reverse_mvo"].weights)
+                        if not resolved_tgt and primary_m.value in resolved_hr.results:
+                            resolved_tgt = dict(resolved_hr.results[primary_m.value].weights)
+            except Exception:
+                resolved_hr = None
+
+        # 2. Auto-compute 5Y Quarterly Causal Walk-Forward Replay if not already supplied.
+        if resolved_wf is None and len(px) > 130:
+            try:
+                core_tkrs = (
+                    [e.ticker for e in funnel_result.core_etfs if e.ticker in px.columns]
+                    if funnel_result is not None
+                    else []
+                )
+                if len(core_tkrs) < 2:
+                    core_tkrs = [c for c in px.columns if c != "SPY"]
+                if len(core_tkrs) >= 2:
+                    end_dt = pd.Timestamp(px.index.max()).date()
+                    min_start = pd.Timestamp(px.index[126]).date()
+                    start_dt = max(end_dt - timedelta(days=int(5 * 365.25)), min_start)
+                    if start_dt < end_dt:
+                        spy_s = (
+                            spy_series
+                            if spy_series is not None and not spy_series.empty
+                            else (px["SPY"] if "SPY" in px.columns else px.iloc[:, 0])
+                        )
+                        try:
+                            pref_m = SolverMethod(profile.optimization_method)
+                        except ValueError:
+                            pref_m = SolverMethod.BL_MVO
+                        wf_method = (
+                            pref_m
+                            if pref_m in {SolverMethod.BL_MVO, SolverMethod.GMV, SolverMethod.RISK_PARITY, SolverMethod.HRP}
+                            else SolverMethod.BL_MVO
+                        )
+                        wf_meta = build_asset_metadata_from_snapshot(core_tkrs, snapshot)
+                        cfg = WalkForwardConfig(
+                            start_date=start_dt,
+                            end_date=end_dt,
+                            rebalance_freq="QE",
+                            solver_method=wf_method,
+                            taa_tilt_budget_pct=float(spec.taa_tilt_budget_pct),
+                            slippage_bps=float(spec.est_slippage_bps),
+                            macro_pub_lag_days=30,
+                            trailing_vol_window_days=252,
+                            risk_free_rate=float(spec.risk_free_rate),
+                        )
+                        resolved_wf = run_causal_walkforward(
+                            tickers=core_tkrs,
+                            asset_metadata=wf_meta,
+                            prices_df=px,
+                            spy_series=spy_s,
+                            macro_history_df=macro_history_df,
+                            spread_history_df=spread_history_df,
+                            spec=spec,
+                            config=cfg,
+                        )
+            except Exception:
+                resolved_wf = None
+
+    return generate_executive_dossier_pdf(
+        client_name=client_name,
+        persona_tag=persona_tag,
+        version_num=version_num,
+        status=status,
+        profile=profile,
+        spec=spec,
+        conflicts=conflicts,
+        funnel_result=funnel_result,
+        snapshot=snapshot,
+        horse_race=resolved_hr,
+        policy_weights=resolved_pol or policy_weights,
+        target_weights=resolved_tgt or target_weights,
+        decisions=decisions,
+        shadow_metrics=shadow_metrics,
+        walkforward_result=resolved_wf,
+    )

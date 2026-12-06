@@ -18,7 +18,7 @@ from core.engine.contracts import ConstraintSpec
 from core.engine.data import BENCHMARK_TICKER
 from core.ips.compiler import compile_ips_to_constraints
 from core.ips.intake import ConflictFlag, RRTTLLUProfile
-from core.ips.pdf_export import generate_executive_dossier_pdf
+from core.ips.pdf_export import build_complete_executive_dossier_pdf
 from core.ips.presets import PERSONA_PRESETS, get_preset_by_name
 from core.ledger.contracts import ShadowNavMetrics
 from core.ledger.service import (
@@ -34,7 +34,10 @@ from core.ledger.simulator import (
 )
 from core.signals.funnel import evaluate_universe_funnel
 from core.solver.contracts import SOLVER_DISPLAY_NAMES, SolverMethod
-from core.solver.runner import build_asset_metadata_from_snapshot
+from core.solver.runner import (
+    build_asset_metadata_from_snapshot,
+    select_mandate_solver_universe,
+)
 from db.repository import (
     get_shadow_nav_series,
     list_clients,
@@ -372,6 +375,45 @@ def render_decision_ledger_page() -> None:
     # Pull any cached walk-forward result for this client to include in the Executive Dossier PDF.
     cached_wf: WalkForwardResult | None = st.session_state.get(f"wf_latest_{selected_client_name}")
 
+    # Pre-fetch cached plain-Python market & signal histories inside ScriptRunContext so the lazy
+    # download callable can build a 100% complete 4-page dossier without calling st.* outside context.
+    dossier_core_tkrs = [e.ticker for e in funnel_result.core_etfs]
+    dossier_mandate_tkrs = select_mandate_solver_universe(funnel_result, max_assets=24)
+    dossier_fetch_tkrs = tuple(
+        sorted(set(dossier_core_tkrs) | set(dossier_mandate_tkrs) | {BENCHMARK_TICKER})
+    )
+    try:
+        dossier_prices_df = fetch_price_history(dossier_fetch_tkrs, max_years=10)
+    except Exception:
+        dossier_prices_df = pd.DataFrame()
+    dossier_spy_series = (
+        dossier_prices_df[BENCHMARK_TICKER]
+        if (not dossier_prices_df.empty and BENCHMARK_TICKER in dossier_prices_df.columns)
+        else (dossier_prices_df.iloc[:, 0] if not dossier_prices_df.empty else pd.Series(dtype=float))
+    )
+    dossier_macro_hist = load_macro_history(start_date="2017-01-01")
+    dossier_spread_hist = load_credit_spread_history(start_date="2017-01-01")
+
+    def _build_ledger_dossier_pdf() -> bytes:
+        return build_complete_executive_dossier_pdf(
+            client_name=selected_client_name,
+            persona_tag=selected_persona_tag,
+            version_num=ips_version_num,
+            status=ips_status,
+            profile=ips_profile,
+            spec=ips_spec,
+            conflicts=ips_conflicts,
+            funnel_result=funnel_result,
+            snapshot=snapshot,
+            prices_df=dossier_prices_df,
+            spy_series=dossier_spy_series,
+            macro_history_df=dossier_macro_hist,
+            spread_history_df=dossier_spread_hist,
+            decisions=decisions_dicts,
+            shadow_metrics=metrics,
+            walkforward_result=cached_wf,
+        )
+
     # --- Top Header, Executive Dossier PDF & Mark-to-Market Refresh ---
     h_l, h_m, h_r = st.columns([3.0, 1.4, 1.4])
     with h_l:
@@ -382,23 +424,9 @@ def render_decision_ledger_page() -> None:
         )
     with h_m:
         st.write("")
-        dossier_bytes = generate_executive_dossier_pdf(
-            client_name=selected_client_name,
-            persona_tag=selected_persona_tag,
-            version_num=ips_version_num,
-            status=ips_status,
-            profile=ips_profile,
-            spec=ips_spec,
-            conflicts=ips_conflicts,
-            funnel_result=funnel_result,
-            snapshot=snapshot,
-            decisions=decisions_dicts,
-            shadow_metrics=metrics,
-            walkforward_result=cached_wf,
-        )
         st.download_button(
             label="Export Executive Dossier PDF",
-            data=dossier_bytes,
+            data=_build_ledger_dossier_pdf,
             file_name=f"Executive_Dossier_{selected_client_name.replace(' ', '_')}_v{ips_version_num}.pdf",
             mime="application/pdf",
             type="primary",

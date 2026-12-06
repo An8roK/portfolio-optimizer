@@ -10,7 +10,7 @@ import streamlit as st
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.engine.contracts import ConstraintSpec
-from core.engine.data import DataValidationError, parse_tickers
+from core.engine.data import BENCHMARK_TICKER, DataValidationError, parse_tickers
 from core.engine.optimizer import (
     OptimizationError,
     compute_return_stats,
@@ -28,7 +28,8 @@ from core.ips.intake import (
     create_default_max_universe_profile,
     diff_rrttllu_profiles,
 )
-from core.ips.pdf_export import generate_executive_dossier_pdf, generate_ips_pdf
+from core.ips.pdf_export import build_complete_executive_dossier_pdf, generate_ips_pdf
+from core.ledger.contracts import ShadowNavMetrics
 from core.ips.presets import PERSONA_PRESETS, PersonaPreset, get_preset_by_name
 from core.ips.rebalancer import compute_drift_and_rebalance
 from core.signals.contracts import SignalBusSnapshot
@@ -48,7 +49,9 @@ from db.repository import (
     create_ips_version,
     get_client,
     get_latest_snapshot,
+    get_shadow_nav_series,
     list_clients,
+    list_decisions_for_client,
     list_ips_versions,
     list_rebalance_events,
     record_rebalance_event,
@@ -56,7 +59,13 @@ from db.repository import (
 )
 from db.seed import seed_database
 from db.session import DatabaseConfigError, get_session
-from ui.cache import load_market_data, load_signal_bus_snapshot
+from ui.cache import (
+    fetch_price_history,
+    load_credit_spread_history,
+    load_macro_history,
+    load_market_data,
+    load_signal_bus_snapshot,
+)
 from ui.charts import (
     plot_drift_corridors,
     plot_goal_funding_fan,
@@ -502,24 +511,104 @@ def render_ips_workbench() -> None:
             conflicts=live_conflicts,
             target_allocations=alloc_rows,
         )
+        # Pre-capture plain-Python market, signal, and ledger inputs inside ScriptRunContext so
+        # the lazy download callable stays instant on render and runs 100% outside ScriptRunContext.
         dossier_target_w = {str(r["ticker"]): float(r["target_weight"]) for r in alloc_rows}
-        dossier_bytes = generate_executive_dossier_pdf(
-            client_name=client_name,
-            persona_tag=persona_tag,
-            version_num=version_num,
-            status=version_status,
-            profile=live_profile,
-            spec=live_spec,
-            conflicts=live_conflicts,
-            funnel_result=funnel,
-            snapshot=snapshot,
-            policy_weights=dossier_target_w,
-            target_weights=dossier_target_w,
-            walkforward_result=st.session_state.get(f"wf_latest_{client_name}"),
+        dossier_core_tkrs = [e.ticker for e in funnel.core_etfs]
+        dossier_fetch_tkrs = tuple(
+            sorted(set(dossier_core_tkrs) | set(balanced_universe) | {BENCHMARK_TICKER})
         )
+        try:
+            dossier_prices_df = fetch_price_history(dossier_fetch_tkrs, max_years=10)
+        except Exception:
+            dossier_prices_df = pd.DataFrame()
+        dossier_spy_series = (
+            dossier_prices_df[BENCHMARK_TICKER]
+            if (not dossier_prices_df.empty and BENCHMARK_TICKER in dossier_prices_df.columns)
+            else (dossier_prices_df.iloc[:, 0] if not dossier_prices_df.empty else pd.Series(dtype=float))
+        )
+        dossier_macro_hist = load_macro_history(start_date="2017-01-01")
+        dossier_spread_hist = load_credit_spread_history(start_date="2017-01-01")
+        dossier_wf_cached = st.session_state.get(f"wf_latest_{client_name}")
+
+        dossier_decisions: list[dict[str, Any]] = []
+        dossier_shadow_metrics: ShadowNavMetrics | None = None
+        if db_available and selected_client_id is not None:
+            try:
+                with get_session() as s_led:
+                    db_decs = list_decisions_for_client(s_led, selected_client_id)
+                    db_nav = get_shadow_nav_series(s_led, selected_client_id)
+                    dossier_decisions = [
+                        {
+                            "decision_date": d.decision_date,
+                            "solver_method": d.solver_method,
+                            "override_flag": d.override_flag,
+                            "override_l1_delta": d.override_l1_delta,
+                            "est_friction_bps": d.est_friction_bps,
+                            "override_thesis": d.override_thesis,
+                            "policy_saa_weights_json": d.policy_saa_weights_json,
+                            "approved_weights_json": d.approved_weights_json,
+                        }
+                        for d in db_decs
+                    ]
+                    if db_nav:
+                        pol_r = float(db_nav[-1].policy_saa_nav / db_nav[0].policy_saa_nav - 1.0)
+                        sys_r = float(db_nav[-1].pure_system_nav / db_nav[0].pure_system_nav - 1.0)
+                        disc_r = float(db_nav[-1].discretionary_nav / db_nav[0].discretionary_nav - 1.0)
+                        spy_r = float(db_nav[-1].benchmark_spy_nav / db_nav[0].benchmark_spy_nav - 1.0)
+                        pol_s = pd.Series([p.policy_saa_nav for p in db_nav])
+                        sys_s = pd.Series([p.pure_system_nav for p in db_nav])
+                        disc_s = pd.Series([p.discretionary_nav for p in db_nav])
+                        spy_s_nav = pd.Series([p.benchmark_spy_nav for p in db_nav])
+                        dossier_shadow_metrics = ShadowNavMetrics(
+                            start_date=db_nav[0].nav_date,
+                            end_date=db_nav[-1].nav_date,
+                            trading_days=len(db_nav),
+                            policy_saa_return_pct=pol_r,
+                            pure_system_return_pct=sys_r,
+                            discretionary_return_pct=disc_r,
+                            spy_return_pct=spy_r,
+                            system_signal_alpha_bps=round((sys_r - pol_r) * 10_000.0, 2),
+                            human_override_alpha_bps=round((disc_r - sys_r) * 10_000.0, 2),
+                            total_active_alpha_bps=round((disc_r - pol_r) * 10_000.0, 2),
+                            policy_max_dd_pct=float((pol_s / pol_s.cummax() - 1.0).min()),
+                            system_max_dd_pct=float((sys_s / sys_s.cummax() - 1.0).min()),
+                            discretionary_max_dd_pct=float((disc_s / disc_s.cummax() - 1.0).min()),
+                            spy_max_dd_pct=float((spy_s_nav / spy_s_nav.cummax() - 1.0).min()),
+                            cum_system_friction_bps=float(db_nav[-1].cum_system_friction_bps),
+                            cum_discretionary_friction_bps=float(db_nav[-1].cum_discretionary_friction_bps),
+                            override_count=sum(1 for d in dossier_decisions if d["override_flag"]),
+                            decision_count=len(dossier_decisions),
+                        )
+            except Exception:
+                dossier_decisions = []
+                dossier_shadow_metrics = None
+
+        def _build_ips_dossier_pdf() -> bytes:
+            return build_complete_executive_dossier_pdf(
+                client_name=client_name,
+                persona_tag=persona_tag,
+                version_num=version_num,
+                status=version_status,
+                profile=live_profile,
+                spec=live_spec,
+                conflicts=live_conflicts,
+                funnel_result=funnel,
+                snapshot=snapshot,
+                prices_df=dossier_prices_df,
+                spy_series=dossier_spy_series,
+                macro_history_df=dossier_macro_hist,
+                spread_history_df=dossier_spread_hist,
+                policy_weights=dossier_target_w,
+                target_weights=dossier_target_w,
+                decisions=dossier_decisions,
+                shadow_metrics=dossier_shadow_metrics,
+                walkforward_result=dossier_wf_cached,
+            )
+
         st.download_button(
             label="Export Executive Dossier PDF",
-            data=dossier_bytes,
+            data=_build_ips_dossier_pdf,
             file_name=f"Executive_Dossier_{client_name.replace(' ', '_')}_v{version_num}.pdf",
             mime="application/pdf",
             use_container_width=True,
@@ -1148,7 +1237,7 @@ def render_ips_workbench() -> None:
         with dl_c1:
             st.download_button(
                 label=f"Export Executive Dossier PDF (4-Stage, v{version_num})",
-                data=dossier_bytes,
+                data=_build_ips_dossier_pdf,
                 file_name=f"Executive_Dossier_{client_name.replace(' ', '_')}_v{version_num}.pdf",
                 mime="application/pdf",
                 type="primary",

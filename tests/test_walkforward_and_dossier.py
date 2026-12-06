@@ -11,7 +11,10 @@ import pandas as pd
 
 from core.backtest.walkforward import WalkForwardConfig, run_causal_walkforward
 from core.ips.compiler import compile_ips_to_constraints
-from core.ips.pdf_export import generate_executive_dossier_pdf
+from core.ips.pdf_export import (
+    build_complete_executive_dossier_pdf,
+    generate_executive_dossier_pdf,
+)
 from core.ips.presets import get_preset_by_name
 from core.ledger.contracts import ShadowNavMetrics
 from core.signals.funnel import evaluate_universe_funnel
@@ -214,7 +217,7 @@ def _extract_pdf_text_bytes(pdf_bytes: bytes) -> str:
             chunks.append(zlib.decompress(raw_stream).decode("latin-1", errors="ignore"))
         except zlib.error:
             chunks.append(raw_stream.decode("latin-1", errors="ignore"))
-    return "\n".join(chunks)
+    return "\n".join(chunks).replace(r"\(", "(").replace(r"\)", ")")
 
 
 def test_executive_dossier_pdf_structure_and_zero_cfa() -> None:
@@ -324,3 +327,75 @@ def test_executive_dossier_pdf_structure_and_zero_cfa() -> None:
 
     full_text = _extract_pdf_text_bytes(pdf_bytes).lower()
     assert "cfa" not in full_text, "Found forbidden 'CFA' reference inside Executive Dossier PDF"
+    assert "bl_mvo" not in full_text, "Raw solver key 'BL_MVO' should be formatted cleanly as 'BL MVO'"
+    assert "bl mvo" in full_text
+    assert "run stage 4 -> tab 4" not in full_text
+
+
+def test_complete_dossier_builder_auto_populates_horse_race_and_walkforward() -> None:
+    """build_complete_executive_dossier_pdf auto-computes 6-method Horse Race & Walk-Forward when omitted."""
+    snap = _build_synthetic_snapshot()
+    prices, macro_df, spread_df, _ = _synthetic_walkforward_inputs(seed=19)
+    preset = get_preset_by_name("Maya Chen")
+    assert preset is not None
+    spec, conflicts = compile_ips_to_constraints(preset.profile)
+
+    funnel = evaluate_universe_funnel(
+        snapshot=snap,
+        eligible_asset_classes=preset.profile.eligible_asset_classes,
+        eligible_markets=preset.profile.eligible_markets,
+        min_factor_coverage_pct=preset.profile.min_factor_coverage_pct,
+        credit_veto_tier=preset.profile.credit_veto_tier,
+        excluded_tickers=preset.profile.excluded_tickers,
+        max_satellite_holdings=preset.profile.max_satellite_holdings,
+        satellite_sleeve_cap_pct=preset.profile.satellite_sleeve_cap_pct,
+    )
+
+    decisions = [
+        {
+            "decision_date": date(2026, 9, 15),
+            "solver_method": "bl_mvo",
+            "override_flag": False,
+            "override_l1_delta": 0.0,
+            "est_friction_bps": 4.2,
+            "override_thesis": None,
+            "policy_saa_weights_json": {"VTI": 0.45, "VXUS": 0.20, "IEF": 0.20, "HYG": 0.05, "GLD": 0.05, "SHV": 0.05},
+            "approved_weights_json": {"VTI": 0.42, "VXUS": 0.21, "IEF": 0.22, "HYG": 0.04, "GLD": 0.06, "SHV": 0.05},
+        }
+    ]
+
+    # Deliberately omit horse_race and walkforward_result so the builder auto-populates both.
+    pdf_bytes = build_complete_executive_dossier_pdf(
+        client_name=preset.name,
+        persona_tag=preset.persona_tag,
+        version_num=2,
+        status="active",
+        profile=preset.profile,
+        spec=spec,
+        conflicts=conflicts,
+        funnel_result=funnel,
+        snapshot=snap,
+        prices_df=prices,
+        spy_series=prices["SPY"],
+        macro_history_df=macro_df,
+        spread_history_df=spread_df,
+        decisions=decisions,
+        horse_race=None,
+        walkforward_result=None,
+    )
+
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 6_000
+    page_count = len(re.findall(rb"/Type\s*/Page(?!s)\b", pdf_bytes))
+    assert page_count >= 4
+
+    text_raw = _extract_pdf_text_bytes(pdf_bytes)
+    text_lower = text_raw.lower()
+    assert "cfa" not in text_lower
+    assert "bl_mvo" not in text_lower
+    assert "run stage 4 -> tab 4" not in text_lower
+    # Confirm 6-Method Horse Race rows and Causal Walk-Forward table populated
+    assert "black-litterman mvo" in text_lower
+    assert "hierarchical risk parity" in text_lower
+    assert "causal tactical (point-in-time)" in text_lower
+    assert "active alpha vs policy saa" in text_lower
