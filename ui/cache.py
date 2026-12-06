@@ -69,3 +69,21 @@ def load_signal_bus_snapshot() -> SignalBusSnapshot:
     """Return the cached typed SignalBusSnapshot (gracefully degrading offline if BQ fails)."""
     payload = _fetch_signal_bus_snapshot_json()
     return SignalBusSnapshot.model_validate(payload)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_macro_history(start_date: str = "2019-01-01") -> pd.DataFrame:
+    """Cache monthly historical macro cycle signals from BigQuery for 1 hour."""
+    try:
+        return BigQuerySignalBusClient().fetch_macro_history(start_date=start_date)
+    except Exception:
+        return pd.DataFrame()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_credit_spread_history(start_date: str = "2019-01-01") -> pd.DataFrame:
+    """Cache daily historical credit spreads from BigQuery for 1 hour."""
+    try:
+        return BigQuerySignalBusClient().fetch_credit_spread_history(start_date=start_date)
+    except Exception:
+        return pd.DataFrame()

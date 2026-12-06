@@ -1941,3 +1941,148 @@ def plot_shadow_drawdowns(nav_df: pd.DataFrame) -> go.Figure:
         ),
     )
     return fig
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 Causal Historical Walk-Forward Replay Charts
+# ---------------------------------------------------------------------------
+
+
+def plot_walkforward_nav_curves(nav_df: pd.DataFrame) -> go.Figure:
+    """Plot $100 growth curves for Policy SAA, Causal Tactical, and SPY with macro/credit regime bands."""
+    fig = go.Figure()
+    if nav_df is None or nav_df.empty:
+        return _apply_base_layout(fig, title="Causal Historical Walk-Forward Replay — No Data", height=440)
+
+    x = pd.to_datetime(nav_df.index)
+    x_min, x_max = x.min(), x.max()
+
+    # Overlay subtle shaded stress bands only where they intersect the active replay window.
+    stress_bands = (
+        ("2022 Rate-Hike Bear", pd.Timestamp("2022-01-01"), pd.Timestamp("2022-10-12"), "rgba(239, 68, 68, 0.08)"),
+        ("2025-2026 Spread Widening", pd.Timestamp("2025-09-01"), x_max, "rgba(245, 158, 11, 0.08)"),
+    )
+    for label, b_start, b_end, fill_rgba in stress_bands:
+        lo = max(b_start, x_min)
+        hi = min(b_end, x_max)
+        if hi > lo + pd.Timedelta(days=15):
+            fig.add_vrect(
+                x0=lo,
+                x1=hi,
+                fillcolor=fill_rgba,
+                line_width=0,
+                layer="below",
+                annotation_text=label,
+                annotation_position="top left",
+                annotation_font=dict(size=10, color=SLATE),
+            )
+
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=nav_df["Policy SAA"],
+            mode="lines",
+            name="Policy SAA (Static Prior)",
+            line=dict(color=SLATE, width=2.2, dash="dash"),
+            hovertemplate="Policy SAA: $%{y:.2f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=nav_df["Causal Tactical"],
+            mode="lines",
+            name="Causal Tactical (Point-in-Time Signal Bus)",
+            line=dict(color=PRIMARY, width=3.0),
+            hovertemplate="Causal Tactical: $%{y:.2f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=nav_df["SPY Benchmark"],
+            mode="lines",
+            name="SPY Benchmark",
+            line=dict(color=AMBER, width=1.8, dash="dot"),
+            opacity=0.80,
+            hovertemplate="SPY: $%{y:.2f}<extra></extra>",
+        )
+    )
+
+    _apply_base_layout(
+        fig,
+        title="Out-of-Sample Causal Walk-Forward NAV ($100 Start · Zero Look-Ahead)",
+        height=450,
+        xaxis_title=None,
+        yaxis_title="Growth of $100 (Net of Slippage)",
+    )
+    fig.update_yaxes(tickprefix="$")
+    fig.update_layout(
+        hovermode="x unified",
+        title=dict(y=0.97, yanchor="top"),
+        margin=dict(l=64, r=30, t=66, b=86),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.18,
+            xanchor="left",
+            x=0.0,
+            bgcolor="rgba(0,0,0,0)",
+            font=dict(size=11),
+        ),
+    )
+    return fig
+
+
+def plot_walkforward_weight_evolution(weights_history_df: pd.DataFrame) -> go.Figure:
+    """Stacked area chart showing dynamic asset-class rotation across historical rebalances."""
+    fig = go.Figure()
+    if weights_history_df is None or weights_history_df.empty:
+        return _apply_base_layout(fig, title="Historical Allocation Evolution — No Data", height=390)
+
+    x = pd.to_datetime(weights_history_df.index)
+    palette = (
+        ("Equities", PRIMARY),
+        ("Sovereign Bonds", TEAL),
+        ("Credit", VIOLET),
+        ("Real Assets", AMBER),
+        ("Cash", SLATE),
+    )
+    for col, color in palette:
+        if col not in weights_history_df.columns:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=x,
+                y=weights_history_df[col],
+                mode="lines",
+                name=col,
+                stackgroup="one",
+                line=dict(width=1.2, color=color),
+                hovertemplate=f"{col}: %{{y:.1%}}<extra></extra>",
+            )
+        )
+
+    _apply_base_layout(
+        fig,
+        title="Causal Tactical Asset-Class Allocation Evolution Across Rebalances",
+        height=390,
+        xaxis_title=None,
+        yaxis_title="Portfolio Weight",
+    )
+    fig.update_yaxes(tickformat=".0%", range=[0.0, 1.02])
+    fig.update_layout(
+        hovermode="x unified",
+        title=dict(y=0.97, yanchor="top"),
+        margin=dict(l=62, r=28, t=64, b=82),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.20,
+            xanchor="left",
+            x=0.0,
+            bgcolor="rgba(0,0,0,0)",
+            font=dict(size=11),
+        ),
+    )
+    return fig

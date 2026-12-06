@@ -28,7 +28,7 @@ from core.ips.intake import (
     create_default_max_universe_profile,
     diff_rrttllu_profiles,
 )
-from core.ips.pdf_export import generate_ips_pdf
+from core.ips.pdf_export import generate_executive_dossier_pdf, generate_ips_pdf
 from core.ips.presets import PERSONA_PRESETS, PersonaPreset, get_preset_by_name
 from core.ips.rebalancer import compute_drift_and_rebalance
 from core.signals.contracts import SignalBusSnapshot
@@ -474,7 +474,7 @@ def render_ips_workbench() -> None:
         )
 
     # --- Top Mandate Header & Forward CTA Bar ---
-    h_left, h_mid, h_right = st.columns([3.0, 1.7, 1.3])
+    h_left, h_mid, h_right = st.columns([2.7, 1.7, 1.6])
     with h_left:
         custom_badge = "  ·  `Customized`" if is_customized else ""
         st.title("1. IPS Studio")
@@ -502,12 +502,28 @@ def render_ips_workbench() -> None:
             conflicts=live_conflicts,
             target_allocations=alloc_rows,
         )
+        dossier_target_w = {str(r["ticker"]): float(r["target_weight"]) for r in alloc_rows}
+        dossier_bytes = generate_executive_dossier_pdf(
+            client_name=client_name,
+            persona_tag=persona_tag,
+            version_num=version_num,
+            status=version_status,
+            profile=live_profile,
+            spec=live_spec,
+            conflicts=live_conflicts,
+            funnel_result=funnel,
+            snapshot=snapshot,
+            policy_weights=dossier_target_w,
+            target_weights=dossier_target_w,
+            walkforward_result=st.session_state.get(f"wf_latest_{client_name}"),
+        )
         st.download_button(
-            label="Export IPS PDF",
-            data=pdf_bytes,
-            file_name=f"IPS_{client_name.replace(' ', '_')}_v{version_num}.pdf",
+            label="Export Executive Dossier PDF",
+            data=dossier_bytes,
+            file_name=f"Executive_Dossier_{client_name.replace(' ', '_')}_v{version_num}.pdf",
             mime="application/pdf",
             use_container_width=True,
+            key="ips_top_dossier_pdf_btn",
         )
 
     # --- Executive KPI Strip ---
@@ -1128,14 +1144,27 @@ def render_ips_workbench() -> None:
             st.markdown("#### Compiled `ConstraintSpec` Contract (JSON)")
             st.json(live_spec.model_dump(mode="json"))
 
-        st.download_button(
-            label=f"Download Full Governance IPS PDF (v{version_num})",
-            data=pdf_bytes,
-            file_name=f"IPS_{client_name.replace(' ', '_')}_v{version_num}.pdf",
-            mime="application/pdf",
-            type="primary",
-            key="tab5_pdf_download",
-        )
+        dl_c1, dl_c2 = st.columns(2)
+        with dl_c1:
+            st.download_button(
+                label=f"Export Executive Dossier PDF (4-Stage, v{version_num})",
+                data=dossier_bytes,
+                file_name=f"Executive_Dossier_{client_name.replace(' ', '_')}_v{version_num}.pdf",
+                mime="application/pdf",
+                type="primary",
+                use_container_width=True,
+                key="tab5_dossier_download",
+            )
+        with dl_c2:
+            st.download_button(
+                label=f"Download Classic Governance IPS PDF (v{version_num})",
+                data=pdf_bytes,
+                file_name=f"IPS_{client_name.replace(' ', '_')}_v{version_num}.pdf",
+                mime="application/pdf",
+                type="secondary",
+                use_container_width=True,
+                key="tab5_pdf_download",
+            )
 
 
 render_ips_workbench()

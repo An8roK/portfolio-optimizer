@@ -16,11 +16,49 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _synthetic_market_data():
     rng = np.random.default_rng(17)
-    dates = pd.bdate_range("2024-01-02", periods=600)
-    tickers = ["AAPL", "MSFT", "NVDA", "TLT", "GLD", "VTI", "SPY", "IEF", "SHV", "QQQ", "VXUS", "VEA", "INDA", "EWG", "TIP", "HYG"]
-    rets = rng.normal(0.0004, 0.011, size=(len(dates), len(tickers)))
+    dates = pd.bdate_range("2020-01-02", periods=1600)
+    tickers = ["AAPL", "MSFT", "NVDA", "TLT", "GLD", "VTI", "SPY", "IEF", "SHV", "QQQ", "VXUS", "VEA", "INDA", "EWG", "TIP", "HYG", "LQD", "PDBC", "VNQ"]
+    rets = rng.normal(0.00035, 0.011, size=(len(dates), len(tickers)))
     prices = pd.DataFrame(100.0 * np.cumprod(1.0 + rets, axis=0), index=dates, columns=tickers)
     return prices
+
+
+def _synthetic_macro_history() -> pd.DataFrame:
+    dates = pd.date_range("2019-01-01", "2026-06-01", freq="MS")
+    rows = []
+    for dt in dates:
+        for code, name, etf in (("USA", "United States", "SPY"), ("GLOBAL_SYNC", "Global Sync", "ACWI"), ("G4E", "Eurozone", "EZU"), ("IND", "India", "INDA")):
+            rows.append(
+                {
+                    "region_code": code,
+                    "region_name": name,
+                    "date": dt,
+                    "cycle_phase": "Mid Expansion" if dt.year != 2022 else "Early Slowdown",
+                    "cycle_level": 0.4 if dt.year != 2022 else -0.6,
+                    "cycle_momentum": 0.25 if dt.year != 2022 else -0.45,
+                    "phase_angle_deg": 45.0,
+                    "amplitude": 1.1,
+                    "inflation_z": 0.5,
+                    "kalman_var": 0.04,
+                    "recession_prob_12m": 0.12 if dt.year != 2022 else 0.42,
+                    "benchmark_etf": etf,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _synthetic_spread_history() -> pd.DataFrame:
+    dates = pd.bdate_range("2019-01-02", "2026-06-01")
+    return pd.DataFrame(
+        {
+            "trade_date": dates,
+            "hy_oas_bps": [510.0 if d.year == 2022 else 340.0 for d in dates],
+            "ig_oas_bps": [150.0 if d.year == 2022 else 105.0 for d in dates],
+            "hy_oas_z_3y": [1.1 if d.year == 2022 else -0.2 for d in dates],
+            "spread_regime": ["WIDENING" if d.year == 2022 else "NEUTRAL" for d in dates],
+            "moodys_baa10y_bps": [230.0 for _ in dates],
+        }
+    )
 
 
 def test_all_four_pages_render_without_exceptions(monkeypatch) -> None:
@@ -51,6 +89,8 @@ def test_all_four_pages_render_without_exceptions(monkeypatch) -> None:
     monkeypatch.setattr("ui.cache.fetch_price_history", _fake_fetch_price_history)
     monkeypatch.setattr("ui.cache.load_market_data", _fake_load_market)
     monkeypatch.setattr("ui.cache.load_market_data_with_sources", _fake_load_market_with_sources)
+    monkeypatch.setattr("ui.cache.load_macro_history", lambda start_date="2019-01-01": _synthetic_macro_history())
+    monkeypatch.setattr("ui.cache.load_credit_spread_history", lambda start_date="2019-01-01": _synthetic_spread_history())
 
     # Ensure IPS Studio works cleanly even when local PostgreSQL is not running
     def _raise_db_unavailable(*args, **kwargs):
