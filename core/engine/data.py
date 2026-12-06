@@ -104,31 +104,79 @@ def _extract_adjusted_close(raw: pd.DataFrame, requested: list[str]) -> pd.DataF
     return close_df
 
 
-def fetch_price_history_raw(
+def fetch_price_history_with_source(
     tickers: tuple[str, ...],
     max_years: int = MAX_LOOKBACK_YEARS,
-) -> pd.DataFrame:
-    """Download adjusted close prices for tickers plus SPY (stateless, no Streamlit dependency)."""
+    use_bq_etf_cache: bool = True,
+    bq_client: object | None = None,
+) -> tuple[pd.DataFrame, dict[str, str]]:
+    """Download adjusted close prices using Gold BigQuery ETF cache first, falling back to yfinance.
+
+    Returns (prices_df, source_map) where source_map[ticker] is 'bigquery' or 'yfinance'.
+    """
     download_tickers = list(dict.fromkeys([*tickers, BENCHMARK_TICKER]))
     end_dt = date.today() + timedelta(days=1)
     start_dt = end_dt - timedelta(days=int(max_years * 365.25) + 21)
 
-    try:
-        raw = yf.download(
-            tickers=download_tickers,
-            start=start_dt.isoformat(),
-            end=end_dt.isoformat(),
-            auto_adjust=True,
-            progress=False,
-            # Disable multi-threaded downloads to prevent yfinance SQLite cache locks on Windows.
-            threads=False,
-        )
-    except Exception as exc:
-        raise DataValidationError(
-            f"Unable to download market data from Yahoo Finance: {exc}"
-        ) from exc
+    source_map: dict[str, str] = {}
+    frames: list[pd.DataFrame] = []
+    remaining: list[str] = list(download_tickers)
 
-    prices = _extract_adjusted_close(raw, download_tickers)
+    if use_bq_etf_cache:
+        try:
+            from core.signals.client import BigQuerySignalBusClient
+
+            signal_client = BigQuerySignalBusClient(bq_client=bq_client)
+            bq_df = signal_client.fetch_etf_prices(download_tickers, lookback_years=max_years)
+            if not bq_df.empty:
+                valid_bq_cols = [
+                    t for t in download_tickers if t in bq_df.columns and bq_df[t].dropna().shape[0] >= 2
+                ]
+                if valid_bq_cols:
+                    frames.append(bq_df[valid_bq_cols])
+                    for t in valid_bq_cols:
+                        source_map[t] = "bigquery"
+                    remaining = [t for t in download_tickers if t not in set(valid_bq_cols)]
+        except Exception:
+            # BigQuery unavailability must never break stateless market data loading.
+            remaining = list(download_tickers)
+
+    if remaining:
+        try:
+            raw = yf.download(
+                tickers=remaining,
+                start=start_dt.isoformat(),
+                end=end_dt.isoformat(),
+                auto_adjust=True,
+                progress=False,
+                # Disable multi-threaded downloads to prevent yfinance SQLite cache locks on Windows.
+                threads=False,
+            )
+        except Exception as exc:
+            raise DataValidationError(
+                f"Unable to download market data from Yahoo Finance: {exc}"
+            ) from exc
+
+        yf_prices = _extract_adjusted_close(raw, remaining)
+        if not yf_prices.empty:
+            frames.append(yf_prices)
+            for t in remaining:
+                if t in yf_prices.columns and yf_prices[t].dropna().shape[0] >= 2:
+                    source_map[t] = "yfinance"
+
+    if not frames:
+        raise DataValidationError(
+            "No historical price data was returned from BigQuery or Yahoo Finance. "
+            "Check your internet connection and verify the ticker symbols."
+        )
+
+    prices = pd.concat(frames, axis=1)
+    prices = prices.loc[:, ~prices.columns.duplicated(keep="first")]
+    for ticker in download_tickers:
+        if ticker not in prices.columns:
+            prices[ticker] = pd.NA
+    prices = prices[download_tickers].sort_index()
+
     if prices.empty or prices.dropna(how="all").empty:
         raise DataValidationError(
             "No historical price data was returned from Yahoo Finance. "
@@ -147,7 +195,23 @@ def fetch_price_history_raw(
             "Remove or correct these symbols and try again."
         )
 
-    return prices.dropna(how="all")
+    return prices.dropna(how="all"), source_map
+
+
+def fetch_price_history_raw(
+    tickers: tuple[str, ...],
+    max_years: int = MAX_LOOKBACK_YEARS,
+    use_bq_etf_cache: bool = True,
+    bq_client: object | None = None,
+) -> pd.DataFrame:
+    """Download adjusted close prices for tickers plus SPY (stateless, no Streamlit dependency)."""
+    prices, _ = fetch_price_history_with_source(
+        tickers=tickers,
+        max_years=max_years,
+        use_bq_etf_cache=use_bq_etf_cache,
+        bq_client=bq_client,
+    )
+    return prices
 
 
 def slice_price_bundle(

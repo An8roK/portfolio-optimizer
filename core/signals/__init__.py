@@ -1,0 +1,57 @@
+"""Pure-Python 4-Spoke BigQuery Signal Bus layer and Subtractive Universe Funnel."""
+
+from core.signals.client import BigQuerySignalBusClient, DEFAULT_BQ_LOCATION, DEFAULT_GCP_PROJECT_ID
+from core.signals.contracts import (
+    ALL_IPS_ASSET_CLASSES,
+    ALL_IPS_MARKETS,
+    CreditDistressTier,
+    CreditIssuerSignal,
+    CreditSpreadPoint,
+    EquityFactorSignal,
+    EtfSignal,
+    IpsAssetClass,
+    IpsMarket,
+    MacroForecastPoint,
+    MacroRegionSignal,
+    SignalBusSnapshot,
+    SpokeHealthStatus,
+    SpokeStatus,
+)
+from core.signals.funnel import (
+    CreditVetoTier,
+    FunnelAssetAudit,
+    FunnelAssetStatus,
+    FunnelStageCount,
+    UniverseFunnelResult,
+    credit_tier_is_vetoed,
+    etf_matches_markets,
+    evaluate_universe_funnel,
+)
+
+__all__ = [
+    "ALL_IPS_ASSET_CLASSES",
+    "ALL_IPS_MARKETS",
+    "BigQuerySignalBusClient",
+    "CreditDistressTier",
+    "CreditIssuerSignal",
+    "CreditSpreadPoint",
+    "CreditVetoTier",
+    "DEFAULT_BQ_LOCATION",
+    "DEFAULT_GCP_PROJECT_ID",
+    "EquityFactorSignal",
+    "EtfSignal",
+    "FunnelAssetAudit",
+    "FunnelAssetStatus",
+    "FunnelStageCount",
+    "IpsAssetClass",
+    "IpsMarket",
+    "MacroForecastPoint",
+    "MacroRegionSignal",
+    "SignalBusSnapshot",
+    "SpokeHealthStatus",
+    "SpokeStatus",
+    "UniverseFunnelResult",
+    "credit_tier_is_vetoed",
+    "etf_matches_markets",
+    "evaluate_universe_funnel",
+]

@@ -117,7 +117,7 @@ def generate_ips_pdf(
     _kv_row(pdf, "Return Objective:", f"{profile.target_annual_return:.2%} annualized ({profile.objective_mode})")
     _kv_row(
         pdf,
-        "Risk Profile (CFA Standard):",
+        "Risk Profile (Fiduciary IPS):",
         f"Ability: {profile.risk_ability} | Willingness: {profile.risk_willingness} -> Governing Tier: {gov_tier}",
     )
     _kv_row(pdf, "Max Acceptable Drawdown:", f"{profile.max_acceptable_drawdown:.1%}")
