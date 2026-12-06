@@ -513,15 +513,21 @@ def render_ips_workbench() -> None:
         )
         # Pre-capture plain-Python market, signal, and ledger inputs inside ScriptRunContext so
         # the lazy download callable stays instant on render and runs 100% outside ScriptRunContext.
+        # Fetch Core ETFs + SPY first (pure BigQuery 10Y cache) so a yfinance satellite failure
+        # can never empty the price panel needed for Section 4.3 Causal Walk-Forward Replay.
         dossier_target_w = {str(r["ticker"]): float(r["target_weight"]) for r in alloc_rows}
         dossier_core_tkrs = [e.ticker for e in funnel.core_etfs]
-        dossier_fetch_tkrs = tuple(
-            sorted(set(dossier_core_tkrs) | set(balanced_universe) | {BENCHMARK_TICKER})
-        )
+        if len(dossier_core_tkrs) < 2:
+            dossier_core_tkrs = [t for t in live_spec.effective_tickers() if t != BENCHMARK_TICKER]
+        core_fetch_tkrs = tuple(sorted(set(dossier_core_tkrs) | {BENCHMARK_TICKER}))
+        full_fetch_tkrs = tuple(sorted(set(core_fetch_tkrs) | set(balanced_universe)))
         try:
-            dossier_prices_df = fetch_price_history(dossier_fetch_tkrs, max_years=10)
+            dossier_prices_df = fetch_price_history(full_fetch_tkrs, max_years=10)
         except Exception:
-            dossier_prices_df = pd.DataFrame()
+            try:
+                dossier_prices_df = fetch_price_history(core_fetch_tkrs, max_years=10)
+            except Exception:
+                dossier_prices_df = pd.DataFrame()
         dossier_spy_series = (
             dossier_prices_df[BENCHMARK_TICKER]
             if (not dossier_prices_df.empty and BENCHMARK_TICKER in dossier_prices_df.columns)

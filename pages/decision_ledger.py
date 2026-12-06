@@ -377,15 +377,20 @@ def render_decision_ledger_page() -> None:
 
     # Pre-fetch cached plain-Python market & signal histories inside ScriptRunContext so the lazy
     # download callable can build a 100% complete 4-page dossier without calling st.* outside context.
+    # Fall back to BigQuery-backed Core ETFs + SPY if any satellite ticker fails Yahoo Finance.
     dossier_core_tkrs = [e.ticker for e in funnel_result.core_etfs]
+    if len(dossier_core_tkrs) < 2:
+        dossier_core_tkrs = [t for t in ips_spec.effective_tickers() if t != BENCHMARK_TICKER]
     dossier_mandate_tkrs = select_mandate_solver_universe(funnel_result, max_assets=24)
-    dossier_fetch_tkrs = tuple(
-        sorted(set(dossier_core_tkrs) | set(dossier_mandate_tkrs) | {BENCHMARK_TICKER})
-    )
+    dossier_core_fetch = tuple(sorted(set(dossier_core_tkrs) | {BENCHMARK_TICKER}))
+    dossier_fetch_tkrs = tuple(sorted(set(dossier_core_fetch) | set(dossier_mandate_tkrs)))
     try:
         dossier_prices_df = fetch_price_history(dossier_fetch_tkrs, max_years=10)
     except Exception:
-        dossier_prices_df = pd.DataFrame()
+        try:
+            dossier_prices_df = fetch_price_history(dossier_core_fetch, max_years=10)
+        except Exception:
+            dossier_prices_df = pd.DataFrame()
     dossier_spy_series = (
         dossier_prices_df[BENCHMARK_TICKER]
         if (not dossier_prices_df.empty and BENCHMARK_TICKER in dossier_prices_df.columns)

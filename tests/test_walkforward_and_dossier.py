@@ -394,8 +394,11 @@ def test_complete_dossier_builder_auto_populates_horse_race_and_walkforward() ->
     assert "cfa" not in text_lower
     assert "bl_mvo" not in text_lower
     assert "run stage 4 -> tab 4" not in text_lower
-    # Confirm 6-Method Horse Race rows and Causal Walk-Forward table populated
+    # Confirm 6-Method Horse Race rows (with real non-zero turnover vs Policy SAA) and Causal Walk-Forward populated
     assert "black-litterman mvo" in text_lower
     assert "hierarchical risk parity" in text_lower
     assert "causal tactical (point-in-time)" in text_lower
     assert "active alpha vs policy saa" in text_lower
+    # Horse Race turnover vs Policy SAA prior must be non-zero for active solvers (not all 0.0%)
+    non_zero_pct = re.findall(r"\(([1-9]\d*\.\d%)\)", text_raw)
+    assert len(non_zero_pct) >= 1, "Expected non-zero turnover percentages in Section 3.2 Horse Race table"

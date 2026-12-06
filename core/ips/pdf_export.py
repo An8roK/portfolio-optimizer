@@ -1017,6 +1017,7 @@ def build_complete_executive_dossier_pdf(
         run_solver_horse_race,
         select_mandate_solver_universe,
     )
+    from core.solver.views import build_policy_prior_weights
 
     resolved_hr = horse_race
     resolved_wf = walkforward_result
@@ -1050,6 +1051,9 @@ def build_complete_executive_dossier_pdf(
                         except ValueError:
                             primary_m = SolverMethod.BL_MVO
                         hr_meta = build_asset_metadata_from_snapshot(hr_tkrs, snapshot)
+                        # Anchor Horse Race turnover & friction against the Policy SAA equilibrium prior
+                        # so Section 3.2 displays real one-way turnover and slippage bps instead of 0.0%.
+                        policy_prior_w = build_policy_prior_weights(hr_tkrs, hr_meta, spec)
                         resolved_hr = run_solver_horse_race(
                             OptimizationRequest(
                                 tickers=hr_tkrs,
@@ -1059,6 +1063,8 @@ def build_complete_executive_dossier_pdf(
                                 spec=spec,
                                 method=primary_m,
                                 signal_snapshot=snapshot,
+                                current_weights=policy_prior_w,
+                                policy_prior_weights=policy_prior_w,
                             )
                         )
                         if not resolved_pol and "reverse_mvo" in resolved_hr.results:
@@ -1078,15 +1084,17 @@ def build_complete_executive_dossier_pdf(
                 )
                 if len(core_tkrs) < 2:
                     core_tkrs = [c for c in px.columns if c != "SPY"]
-                if len(core_tkrs) >= 2:
-                    end_dt = pd.Timestamp(px.index.max()).date()
-                    min_start = pd.Timestamp(px.index[126]).date()
+                # Restrict walk-forward price panel strictly to Core ETFs (dropping non-US satellite holiday rows).
+                wf_px = px[core_tkrs].dropna(how="all") if core_tkrs else pd.DataFrame()
+                if len(core_tkrs) >= 2 and len(wf_px) > 130:
+                    end_dt = pd.Timestamp(wf_px.index.max()).date()
+                    min_start = pd.Timestamp(wf_px.index[126]).date()
                     start_dt = max(end_dt - timedelta(days=int(5 * 365.25)), min_start)
                     if start_dt < end_dt:
                         spy_s = (
                             spy_series
                             if spy_series is not None and not spy_series.empty
-                            else (px["SPY"] if "SPY" in px.columns else px.iloc[:, 0])
+                            else (px["SPY"] if "SPY" in px.columns else wf_px.iloc[:, 0])
                         )
                         try:
                             pref_m = SolverMethod(profile.optimization_method)
@@ -1112,7 +1120,7 @@ def build_complete_executive_dossier_pdf(
                         resolved_wf = run_causal_walkforward(
                             tickers=core_tkrs,
                             asset_metadata=wf_meta,
-                            prices_df=px,
+                            prices_df=wf_px,
                             spy_series=spy_s,
                             macro_history_df=macro_history_df,
                             spread_history_df=spread_history_df,
