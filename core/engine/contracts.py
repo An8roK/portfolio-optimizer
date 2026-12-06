@@ -93,6 +93,28 @@ class ConstraintSpec(BaseModel):
         default=True,
         description="Use Ledoit-Wolf analytical covariance shrinkage for out-of-sample stability.",
     )
+    # Phase 1 Hub-and-Spoke optional governance & Signal Bus funnel controls (backward-compatible defaults).
+    horizon_type: Literal["FINITE", "PERPETUAL"] = Field(default="FINITE")
+    eligible_asset_classes: list[str] = Field(
+        default_factory=lambda: ["Equities", "Sovereign Bonds", "Credit", "Real Assets", "Cash"]
+    )
+    eligible_markets: list[str] = Field(
+        default_factory=lambda: ["US", "India", "Dev Ex-US", "EM"]
+    )
+    credit_veto_tier: Literal["NONE", "DISTRESSED", "ELEVATED", "WATCH"] = Field(
+        default="ELEVATED"
+    )
+    max_satellite_holdings: int = Field(default=10, ge=0, le=20)
+    satellite_sleeve_cap_pct: float = Field(default=20.0, ge=0.0, le=40.0)
+    min_factor_coverage_pct: float = Field(default=50.0, ge=0.0, le=100.0)
+    taa_tilt_budget_pct: float = Field(default=10.0, ge=0.0, le=15.0)
+    est_slippage_bps: float = Field(default=10.0, ge=0.0, le=50.0)
+    no_trade_buffer_pct: float = Field(default=0.5, ge=0.0, le=3.0)
+    rebalance_cadence: Literal["Monthly", "Quarterly", "Threshold-Only"] = Field(
+        default="Quarterly"
+    )
+    glidepath_enabled: bool = Field(default=True)
+    archetype_name: str | None = Field(default=None)
 
     @field_validator("tickers", "excluded_tickers", "liquid_tickers", mode="before")
     @classmethod

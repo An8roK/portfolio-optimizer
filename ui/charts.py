@@ -8,7 +8,15 @@ import plotly.graph_objects as go
 
 from core.engine.contracts import PortfolioResult, SensitivityResult
 from core.ips.goals import GoalSimulationResult
+from core.ips.intake import RRTTLLUProfile
 from core.ips.rebalancer import RebalancePlan
+from core.signals.contracts import (
+    CreditIssuerSignal,
+    CreditSpreadPoint,
+    EtfSignal,
+    MacroRegionSignal,
+)
+from core.signals.funnel import UniverseFunnelResult
 
 # High-contrast palette engineered to stay vivid on both dark and light Streamlit themes.
 PRIMARY = "#3B82F6"
@@ -709,4 +717,628 @@ def plot_drift_corridors(plan: RebalancePlan) -> go.Figure:
         yaxis_title=None,
     )
     fig.update_xaxes(tickformat=".0%", range=[0.0, min(max_x, 1.05)])
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 Glass-Box IPS Funnel, Risk Glidepath & 4-Spoke Signal Bus Charts
+# ---------------------------------------------------------------------------
+
+VIOLET = "#8B5CF6"
+CYAN = "#06B6D4"
+ROSE = "#F43F5E"
+
+
+def plot_universe_funnel(funnel: UniverseFunnelResult) -> go.Figure:
+    """Horizontal subtractive universe funnel narrowing 220 bus assets to Core + Satellite."""
+    labels = [s.stage_name for s in funnel.stages]
+    values = [s.total_count for s in funnel.stages]
+    texts = [
+        f"{s.total_count}  ({s.etf_count} ETFs · {s.equity_count} Eq)"
+        for s in funnel.stages
+    ]
+    custom = [
+        [s.etf_count, s.equity_count, s.dropped_count, s.description]
+        for s in funnel.stages
+    ]
+    colors = ["#475569", "#3B82F6", "#06B6D4", "#F59E0B", "#22C55E"]
+
+    fig = go.Figure(
+        go.Funnel(
+            y=labels,
+            x=values,
+            text=texts,
+            textposition="inside",
+            textinfo="text",
+            marker=dict(color=colors[: len(labels)], line=dict(width=1.2, color="rgba(15,23,42,0.45)")),
+            connector=dict(line=dict(color="rgba(148,163,184,0.30)", width=1.5, dash="dot")),
+            customdata=custom,
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Surviving Assets: <b>%{x}</b> (%{customdata[0]} ETFs + %{customdata[1]} Equities)<br>"
+                "Dropped at Gate: %{customdata[2]}<br>"
+                "Gate Rule: %{customdata[3]}<extra></extra>"
+            ),
+        )
+    )
+    _apply_base_layout(
+        fig,
+        title="Subtractive Universe Funnel (220 Bus Assets → Active Portfolio Universe)",
+        height=390,
+        xaxis_title=None,
+        yaxis_title=None,
+    )
+    fig.update_layout(showlegend=False, margin=dict(l=175, r=28, t=58, b=36))
+    fig.update_yaxes(showgrid=False)
+    fig.update_xaxes(showgrid=False, showticklabels=False, showline=False)
+    return fig
+
+
+def plot_risk_glidepath(glidepath_df: pd.DataFrame, profile: RRTTLLUProfile) -> go.Figure:
+    """Horizon risk glidepath showing Max Equity %, Min Defensive %, and Volatility Ceiling %."""
+    fig = go.Figure()
+    x = glidepath_df["year"]
+
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=glidepath_df["max_equity_pct"],
+            mode="lines",
+            name="Max Equity Ceiling (%)",
+            line=dict(color=PRIMARY, width=2.8),
+            fill="tozeroy",
+            fillcolor="rgba(59, 130, 246, 0.16)",
+            hovertemplate="Year %{x}<br>Max Equity: %{y:.1f}%<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=glidepath_df["min_defensive_pct"],
+            mode="lines",
+            name="Min Defensive / Fixed Income (%)",
+            line=dict(color=TEAL, width=2.2, dash="dot"),
+            hovertemplate="Year %{x}<br>Min Defensive: %{y:.1f}%<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=glidepath_df["max_volatility_pct"],
+            mode="lines+markers",
+            name="Max Annualized Volatility (%)",
+            line=dict(color=AMBER, width=2.6, dash="dash"),
+            marker=dict(size=4.5, color=AMBER),
+            hovertemplate="Year %{x}<br>Max Volatility Cap: %{y:.1f}%<extra></extra>",
+        )
+    )
+
+    mode_label = (
+        "Perpetual Steady-State Risk Budget"
+        if profile.horizon_type == "PERPETUAL"
+        else (
+            f"Finite {profile.horizon_years}Y Glidepath (De-Risking Active)"
+            if profile.glidepath_enabled
+            else f"Finite {profile.horizon_years}Y Flat Ceiling (Glidepath Off)"
+        )
+    )
+    _apply_base_layout(
+        fig,
+        title=f"Risk Glidepath & Sleeve Ceiling — {mode_label}",
+        height=390,
+        xaxis_title="Years Elapsed in Mandate",
+        yaxis_title="Allocation / Volatility Ceiling (%)",
+    )
+    fig.update_yaxes(ticksuffix="%", range=[0, 105])
+    fig.update_layout(
+        hovermode="x unified",
+        margin=dict(l=58, r=28, t=78, b=48),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+    )
+    return fig
+
+
+def plot_macro_quadrant(
+    regions: list[MacroRegionSignal],
+    active_region_codes: set[str],
+) -> go.Figure:
+    """13-Region Global Macro Cycle Quadrant: Cycle Momentum vs. 12M Recession Probability."""
+    fig = go.Figure()
+    if not regions:
+        return _apply_base_layout(fig, title="Global Macro Weather — No Data Available", height=430)
+
+    phase_colors = {
+        "Mid Expansion": EMERALD,
+        "Early Upswing": TEAL,
+        "Initial Recovery": CYAN,
+        "Late Upswing / Peak": PRIMARY,
+        "Early Slowdown": AMBER,
+        "Late Slowdown / Stagnation": "#F97316",
+        "Accelerating Contraction": CRIMSON,
+        "Deep Contraction / Trough": ROSE,
+    }
+
+    # Quadrant guide lines
+    fig.add_vline(x=0.0, line_width=1.2, line_dash="dash", line_color=AXIS_LINE_COLOR)
+    fig.add_hline(y=0.25, line_width=1.2, line_dash="dash", line_color=AXIS_LINE_COLOR)
+
+    for in_mandate, group_label in ((True, "Active in Client Mandate"), (False, "Outside Mandate Scope")):
+        subset = [
+            r for r in regions
+            if (r.region_code in active_region_codes) == in_mandate
+        ]
+        if not subset:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=[r.cycle_velocity for r in subset],
+                y=[r.rec_prob_12m for r in subset],
+                mode="markers+text",
+                name=group_label,
+                text=[r.region_code for r in subset],
+                textposition="top center",
+                textfont=dict(size=11 if in_mandate else 10),
+                marker=dict(
+                    size=[18 if in_mandate else 11 for _ in subset],
+                    color=[phase_colors.get(r.phase_label, SLATE) for r in subset],
+                    opacity=0.95 if in_mandate else 0.42,
+                    line=dict(
+                        width=2.2 if in_mandate else 1.0,
+                        color="#FFFFFF" if in_mandate else "rgba(148,163,184,0.5)",
+                    ),
+                ),
+                customdata=[
+                    [
+                        r.region_name,
+                        r.phase_label,
+                        r.cycle_level,
+                        r.inflation_z,
+                        r.benchmark_etf,
+                        r.as_of_date.isoformat(),
+                    ]
+                    for r in subset
+                ],
+                hovertemplate=(
+                    "<b>%{customdata[0]} (%{text})</b><br>"
+                    "Phase: <b>%{customdata[1]}</b><br>"
+                    "Cycle Momentum (Velocity): %{x:+.3f}<br>"
+                    "Cycle Level: %{customdata[2]:+.2f}<br>"
+                    "12M Recession Prob: %{y:.1%}<br>"
+                    "Inflation Z: %{customdata[3]:+.2f}<br>"
+                    "Benchmark ETF: %{customdata[4]} | As of %{customdata[5]}<extra></extra>"
+                ),
+            )
+        )
+
+    _apply_base_layout(
+        fig,
+        title="Global Macro Weather — 13-Region Cycle Quadrant (Momentum vs. 12M Recession Risk)",
+        height=460,
+        xaxis_title="Cycle Momentum (Kalman Velocity — Positive = Accelerating)",
+        yaxis_title="12-Month Recession Probability",
+    )
+    fig.update_yaxes(tickformat=".0%", range=[-0.04, 1.04])
+    fig.update_layout(
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        margin=dict(l=62, r=32, t=82, b=54),
+    )
+    return fig
+
+
+def plot_macro_forecast_trajectory(
+    regions: list[MacroRegionSignal],
+    selected_codes: list[str],
+) -> go.Figure:
+    """18-Month forward Kalman cycle level trajectory with confidence bands."""
+    fig = go.Figure()
+    palette = [PRIMARY, TEAL, AMBER, VIOLET, ROSE, EMERALD]
+    by_code = {r.region_code: r for r in regions}
+
+    fig.add_hline(
+        y=0.0,
+        line_width=1.3,
+        line_dash="dash",
+        line_color=AXIS_LINE_COLOR,
+        annotation_text="Neutral Trend (0.0)",
+        annotation_position="bottom right",
+    )
+
+    for idx, code in enumerate(selected_codes):
+        reg = by_code.get(code)
+        if reg is None or not reg.forecast_path:
+            continue
+        color = palette[idx % len(palette)]
+        pts = sorted(reg.forecast_path, key=lambda p: p.horizon_months)
+        dates = [p.target_date.isoformat() for p in pts]
+        preds = [p.cycle_level_pred for p in pts]
+        lo = [p.level_ci_low for p in pts]
+        hi = [p.level_ci_high for p in pts]
+        phases = [p.phase_label_pred for p in pts]
+
+        # Only shade CI band for the primary selected region to keep multi-region view clean.
+        if idx == 0:
+            fig.add_trace(
+                go.Scatter(
+                    x=[*dates, *dates[::-1]],
+                    y=[*hi, *lo[::-1]],
+                    fill="toself",
+                    fillcolor="rgba(59, 130, 246, 0.14)",
+                    line=dict(color="rgba(255,255,255,0)"),
+                    name=f"{code} Confidence Band",
+                    hoverinfo="skip",
+                )
+            )
+
+        fig.add_trace(
+            go.Scatter(
+                x=dates,
+                y=preds,
+                mode="lines+markers",
+                name=f"{code} ({reg.region_name})",
+                line=dict(color=color, width=2.8 if idx == 0 else 2.1),
+                marker=dict(size=5),
+                customdata=phases,
+                hovertemplate=(
+                    f"<b>{code}</b> (%{{x}})<br>"
+                    "Predicted Cycle Level: %{y:+.2f}<br>"
+                    "Forecast Phase: %{customdata}<extra></extra>"
+                ),
+            )
+        )
+
+    _apply_base_layout(
+        fig,
+        title="18-Month Forward Kalman Cycle Trajectory",
+        height=410,
+        xaxis_title="Forecast Target Month",
+        yaxis_title="Predicted Cycle Level (Std. Deviations)",
+    )
+    fig.update_layout(
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        margin=dict(l=60, r=28, t=80, b=52),
+    )
+    return fig
+
+
+def plot_equity_alpha_vs_credit(
+    funnel: UniverseFunnelResult,
+    credit_veto_tier: str,
+    market_filter: str = "All",
+    sector_filter: str = "All",
+) -> go.Figure:
+    """Equity Alpha vs. Value-Trap Matrix (Spokes 2 x 3 joined) with IPS veto lines."""
+    fig = go.Figure()
+    eq_rows = [r for r in funnel.audit_rows if r.asset_type == "EQUITY"]
+    if market_filter != "All":
+        eq_rows = [r for r in eq_rows if r.market_label == market_filter]
+    if sector_filter != "All":
+        eq_rows = [r for r in eq_rows if r.sector_or_sleeve == sector_filter]
+
+    # Reference PD guide line illustrating active credit distress veto threshold.
+    veto_guides = {"WATCH": 0.005, "ELEVATED": 0.02, "DISTRESSED": 0.05}
+    if credit_veto_tier in veto_guides:
+        y_cut = veto_guides[credit_veto_tier]
+        fig.add_hline(
+            y=y_cut,
+            line_width=1.8,
+            line_dash="dashdot",
+            line_color=CRIMSON,
+            annotation_text=f"IPS Credit Veto: {credit_veto_tier} (PD ≥ {y_cut:.1%})",
+            annotation_position="top right",
+            annotation_font=dict(size=11, color=CRIMSON),
+        )
+
+    fig.add_vline(x=0.0, line_width=1.1, line_dash="dot", line_color=AXIS_LINE_COLOR)
+
+    series_specs = [
+        ("SELECTED_SATELLITE", "Selected Satellite", EMERALD, "star", 13, 0.96),
+        ("ELIGIBLE_BENCH", "Eligible Bench", PRIMARY, "circle", 8, 0.72),
+        ("FILTERED_OUT", "Vetoed / Filtered Out by IPS", CRIMSON, "x", 9, 0.65),
+    ]
+
+    for status_key, label, color, symbol, size, opacity in series_specs:
+        sub = [
+            r
+            for r in eq_rows
+            if r.status == status_key and r.composite_alpha_z is not None
+        ]
+        if not sub:
+            continue
+        # Plot UNSCORED issuers slightly above zero if pd_12m is None so they remain visible on radar.
+        y_vals = [r.pd_12m if r.pd_12m is not None else 0.0 for r in sub]
+        fig.add_trace(
+            go.Scatter(
+                x=[r.composite_alpha_z for r in sub],
+                y=y_vals,
+                mode="markers+text" if status_key == "SELECTED_SATELLITE" else "markers",
+                text=[r.ticker for r in sub] if status_key == "SELECTED_SATELLITE" else None,
+                textposition="top center",
+                textfont=dict(size=10),
+                name=f"{label} ({len(sub)})",
+                marker=dict(
+                    symbol=symbol,
+                    size=size,
+                    color=color,
+                    opacity=opacity,
+                    line=dict(width=1.0, color="rgba(15,23,42,0.55)"),
+                ),
+                customdata=[
+                    [
+                        r.ticker,
+                        r.name,
+                        r.market_label,
+                        r.sector_or_sleeve,
+                        r.distress_tier or "UNSCORED",
+                        f"{r.factor_coverage_pct:.0f}%" if r.factor_coverage_pct is not None else "N/A",
+                        r.reason,
+                    ]
+                    for r in sub
+                ],
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b> — %{customdata[1]}<br>"
+                    "Market: %{customdata[2]} | Sector: %{customdata[3]}<br>"
+                    "Composite Alpha Z: <b>%{x:+.2f}</b><br>"
+                    "12M PD: <b>%{y:.2%}</b> (Tier: %{customdata[4]})<br>"
+                    "Factor Coverage: %{customdata[5]}<br>"
+                    "IPS Decision: %{customdata[6]}<extra></extra>"
+                ),
+            )
+        )
+
+    _apply_base_layout(
+        fig,
+        title="Equity Alpha vs. Credit Value-Trap Matrix (Spokes 2 × 3 Joined)",
+        height=490,
+        xaxis_title="Composite Fundamental Alpha Z-Score (Value + Quality + FCF Integrity)",
+        yaxis_title="12-Month Default Probability (PD 12M)",
+    )
+    fig.update_yaxes(tickformat=".2%", rangemode="tozero")
+    fig.update_layout(
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        margin=dict(l=64, r=30, t=82, b=54),
+    )
+    return fig
+
+
+def plot_credit_spreads(
+    spreads: list[CreditSpreadPoint],
+    mode: str = "3Y_OAS",
+) -> go.Figure:
+    """Daily US Credit Spreads (3Y ICE BofA OAS or 1986-2026 Moody's BAA10Y) with regime shading."""
+    fig = go.Figure()
+    if not spreads:
+        return _apply_base_layout(fig, title="US Credit Spreads — No Data Available", height=420)
+
+    df = pd.DataFrame([s.model_dump() for s in spreads])
+    df["trade_date"] = pd.to_datetime(df["trade_date"])
+    df = df.sort_values("trade_date")
+
+    if mode == "3Y_OAS":
+        sub = df.dropna(subset=["hy_oas_bps"]).copy()
+        if not sub.empty:
+            cutoff = sub["trade_date"].max() - pd.DateOffset(years=3)
+            sub = sub.loc[sub["trade_date"] >= cutoff]
+        series = [
+            ("hy_oas_bps", "ICE BofA HY OAS (bps)", CRIMSON, 2.5),
+            ("ig_oas_bps", "ICE BofA IG OAS (bps)", PRIMARY, 2.2),
+            ("bbb_oas_bps", "ICE BofA BBB OAS (bps)", AMBER, 1.8),
+        ]
+        title = "US Corporate Credit Spreads — Trailing 3Y ICE BofA OAS (bps)"
+    else:
+        sub = df.dropna(subset=["moodys_baa_10y_bps"]).copy()
+        series = [
+            ("moodys_baa_10y_bps", "Moody's BAA – 10Y Treasury (bps)", PRIMARY, 2.2),
+            ("moodys_aaa_10y_bps", "Moody's AAA – 10Y Treasury (bps)", TEAL, 1.9),
+        ]
+        title = "Long-History US Credit Spreads — Moody's BAA10Y & AAA10Y (1986–Present)"
+
+    if sub.empty:
+        return _apply_base_layout(fig, title=title, height=420)
+
+    # Shade contiguous WIDENING / STRESSED regime intervals (limit vrects for crisp performance).
+    regime_series = sub["spread_regime"].fillna("NEUTRAL").to_numpy()
+    dates_arr = sub["trade_date"].to_numpy()
+    spans: list[tuple[pd.Timestamp, pd.Timestamp, str]] = []
+    start_idx: int | None = None
+    active_reg: str | None = None
+    for i, reg in enumerate(regime_series):
+        if reg in {"WIDENING", "STRESSED"}:
+            if active_reg != reg:
+                if start_idx is not None and active_reg is not None:
+                    spans.append((pd.Timestamp(dates_arr[start_idx]), pd.Timestamp(dates_arr[i - 1]), active_reg))
+                start_idx = i
+                active_reg = reg
+        else:
+            if start_idx is not None and active_reg is not None:
+                spans.append((pd.Timestamp(dates_arr[start_idx]), pd.Timestamp(dates_arr[i - 1]), active_reg))
+                start_idx = None
+                active_reg = None
+    if start_idx is not None and active_reg is not None:
+        spans.append((pd.Timestamp(dates_arr[start_idx]), pd.Timestamp(dates_arr[-1]), active_reg))
+
+    # Keep the most recent/significant spans so Plotly renders smoothly even over 40Y history.
+    for x0, x1, reg in spans[-45:]:
+        fig.add_vrect(
+            x0=x0,
+            x1=x1,
+            fillcolor="rgba(239, 68, 68, 0.16)" if reg == "STRESSED" else "rgba(245, 158, 11, 0.14)",
+            line_width=0,
+            layer="below",
+        )
+
+    for col, label, color, width in series:
+        if col in sub.columns and sub[col].notna().any():
+            fig.add_trace(
+                go.Scatter(
+                    x=sub["trade_date"],
+                    y=sub[col],
+                    mode="lines",
+                    name=label,
+                    line=dict(color=color, width=width),
+                    hovertemplate="%{y:,.0f} bps<extra>" + label + "</extra>",
+                )
+            )
+
+    _apply_base_layout(
+        fig,
+        title=title,
+        height=420,
+        xaxis_title=None,
+        yaxis_title="Spread (Basis Points)",
+    )
+    fig.update_layout(
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        margin=dict(l=60, r=28, t=80, b=46),
+    )
+    return fig
+
+
+def plot_issuer_distress_radar(
+    issuers: list[CreditIssuerSignal],
+    funnel_statuses: dict[str, str],
+) -> go.Figure:
+    """Bottom-up issuer credit radar: Distance-to-Default vs. 12M PD colored by distress tier."""
+    fig = go.Figure()
+    scored = [c for c in issuers if c.distance_to_default is not None and c.pd_12m is not None]
+    if not scored:
+        return _apply_base_layout(fig, title="Bottom-Up Issuer Distress Radar — No Scored Issuers", height=420)
+
+    tier_styles = [
+        ("DISTRESSED", CRIMSON, 13),
+        ("ELEVATED", "#F97316", 12),
+        ("WATCH", AMBER, 11),
+        ("LOW", TEAL, 8),
+    ]
+
+    for tier_name, color, size in tier_styles:
+        sub = [c for c in scored if c.distress_tier == tier_name]
+        if not sub:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=[c.distance_to_default for c in sub],
+                y=[c.pd_12m for c in sub],
+                mode="markers+text" if tier_name != "LOW" else "markers",
+                text=[c.ticker for c in sub] if tier_name != "LOW" else None,
+                textposition="top right",
+                textfont=dict(size=10),
+                name=f"{tier_name} ({len(sub)})",
+                marker=dict(
+                    size=[
+                        size + 3 if funnel_statuses.get(c.ticker) == "SELECTED_SATELLITE" else size
+                        for c in sub
+                    ],
+                    color=color,
+                    opacity=0.88 if tier_name != "LOW" else 0.62,
+                    line=dict(
+                        width=[2.0 if funnel_statuses.get(c.ticker) == "SELECTED_SATELLITE" else 0.8 for c in sub],
+                        color="#FFFFFF",
+                    ),
+                ),
+                customdata=[
+                    [
+                        c.ticker,
+                        c.company_name,
+                        c.market,
+                        c.shadow_rating or "—",
+                        funnel_statuses.get(c.ticker, "UNMAPPED"),
+                    ]
+                    for c in sub
+                ],
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b> — %{customdata[1]} (%{customdata[2]})<br>"
+                    "Distance-to-Default: <b>%{x:.2f}σ</b><br>"
+                    "12M PD: <b>%{y:.2%}</b><br>"
+                    "Shadow Rating: %{customdata[3]} | IPS: %{customdata[4]}<extra></extra>"
+                ),
+            )
+        )
+
+    _apply_base_layout(
+        fig,
+        title="Bottom-Up Issuer Distress Radar (Distance-to-Default vs. 12M PD)",
+        height=420,
+        xaxis_title="Merton Distance-to-Default (Lower = Higher Solvency Stress)",
+        yaxis_title="Blended 12M Probability of Default",
+    )
+    fig.update_yaxes(tickformat=".2%", rangemode="tozero")
+    fig.update_layout(
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        margin=dict(l=64, r=28, t=80, b=52),
+    )
+    return fig
+
+
+def plot_etf_risk_return_duration(
+    etfs: list[EtfSignal],
+    funnel_statuses: dict[str, str],
+) -> go.Figure:
+    """Core ETF Risk vs. Return vs. Duration (10Y Rate Beta) scatter badged by IPS eligibility."""
+    fig = go.Figure()
+    valid = [e for e in etfs if e.vol_252d is not None and e.return_1y is not None]
+    if not valid:
+        return _apply_base_layout(fig, title="Core ETF Building Blocks — No Data Available", height=450)
+
+    for is_core, label, color in (
+        (True, "IN MANDATE (Core ETF)", PRIMARY),
+        (False, "FILTERED OUT by IPS", SLATE),
+    ):
+        sub = [e for e in valid if (funnel_statuses.get(e.ticker) == "CORE") == is_core]
+        if not sub:
+            continue
+        sizes = [
+            min(max(11.0 + abs(e.rate_beta_10y or 0.0) * 1.6, 11.0), 30.0)
+            for e in sub
+        ]
+        fig.add_trace(
+            go.Scatter(
+                x=[e.vol_252d for e in sub],
+                y=[e.return_1y for e in sub],
+                mode="markers+text",
+                text=[e.ticker for e in sub],
+                textposition="top center",
+                textfont=dict(size=10 if is_core else 9),
+                name=f"{label} ({len(sub)})",
+                marker=dict(
+                    size=sizes,
+                    color=color,
+                    opacity=0.90 if is_core else 0.42,
+                    line=dict(width=1.4, color="rgba(15,23,42,0.75)"),
+                ),
+                customdata=[
+                    [
+                        e.name,
+                        e.ips_asset_class,
+                        e.region_code,
+                        e.rate_beta_10y if e.rate_beta_10y is not None else 0.0,
+                        e.sharpe_1y if e.sharpe_1y is not None else 0.0,
+                        e.expense_ratio if e.expense_ratio is not None else 0.0,
+                    ]
+                    for e in sub
+                ],
+                hovertemplate=(
+                    "<b>%{text}</b> — %{customdata[0]}<br>"
+                    "IPS Class: %{customdata[1]} | Region: %{customdata[2]}<br>"
+                    "1Y Return: <b>%{y:+.2%}</b> | 252D Vol: <b>%{x:.2%}</b><br>"
+                    "10Y Rate Beta (Duration Proxy): %{customdata[3]:+.2f}<br>"
+                    "1Y Sharpe: %{customdata[4]:.2f} | Expense Ratio: %{customdata[5]:.2%}<extra></extra>"
+                ),
+            )
+        )
+
+    _apply_base_layout(
+        fig,
+        title="Core ETF Building Blocks — 1Y Return vs. Volatility (Bubble Size = |10Y Rate Beta|)",
+        height=470,
+        xaxis_title="252-Day Realized Volatility",
+        yaxis_title="Trailing 1-Year Total Return",
+    )
+    fig.update_xaxes(tickformat=".0%", rangemode="tozero")
+    fig.update_yaxes(tickformat=".0%")
+    fig.update_layout(
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        margin=dict(l=62, r=30, t=82, b=52),
+    )
     return fig

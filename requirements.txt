@@ -10,3 +10,5 @@ psycopg[binary]>=3.2
 alembic>=1.13
 python-dotenv>=1.0
 fpdf2>=2.7
+google-cloud-bigquery>=3.25
+db-dtypes>=1.2

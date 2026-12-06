@@ -34,7 +34,7 @@ from core.engine.optimizer import (
 )
 from db.repository import get_ips_version
 from db.session import DatabaseConfigError, get_session
-from ui.cache import load_market_data
+from ui.cache import load_market_data_with_sources
 from ui.charts import (
     plot_backtest_growth,
     plot_correlation_heatmap,
@@ -43,6 +43,11 @@ from ui.charts import (
     plot_sensitivity_sharpe_heatmap,
     plot_sensitivity_weight_heatmap,
     plot_underwater_drawdown,
+)
+from ui.components import (
+    clear_handoff_tickers,
+    get_active_mandate_context,
+    render_process_ribbon,
 )
 
 DEFAULT_TICKERS = "AAPL, MSFT, NVDA, TLT, GLD"
@@ -124,47 +129,88 @@ def _load_ips_handoff() -> tuple[ConstraintSpec | None, str | None, str | None]:
 def render_quant_sandbox() -> None:
     loaded_spec, banner_title, banner_detail = _load_ips_handoff()
     ips_mode = loaded_spec is not None
+    mandate_ctx = get_active_mandate_context()
+    from_signal_bus = st.query_params.get("source") == "signal_bus"
+    handoff_tickers: list[str] = (
+        list(mandate_ctx.get("active_tickers", []))
+        if from_signal_bus and mandate_ctx and len(mandate_ctx.get("active_tickers", [])) >= 2
+        else []
+    )
 
-    st.title("Quantitative Optimizer Sandbox")
+    ribbon_mandate = (
+        f"{mandate_ctx['client_name']} · IPS v{mandate_ctx.get('version_num', 1)}"
+        if mandate_ctx and mandate_ctx.get("client_name")
+        else (banner_title or "Freeform Quantitative Sandbox")
+    )
+    ribbon_summary = (
+        f"{len(handoff_tickers)} Signal-Bus filtered tickers loaded"
+        if handoff_tickers
+        else ("IPS Policy Constraints Active" if ips_mode else "Stateless MVO Mode")
+    )
+    render_process_ribbon(
+        active_stage=3,
+        mandate_label=ribbon_mandate,
+        funnel_summary=ribbon_summary,
+    )
+
+    st.title("3. Quantitative Optimizer Sandbox")
     st.caption(
         "Stateless Markowitz mean-variance optimizer with Ledoit-Wolf shrinkage, bounded Monte Carlo, "
         "SPY & market-regime backtesting, and sensitivity heatmaps."
     )
 
-    # --- Active IPS Policy Handoff Banner ---
-    if ips_mode and loaded_spec is not None:
+    # --- Active IPS Policy / Signal Bus Handoff Banner ---
+    if (ips_mode and loaded_spec is not None) or handoff_tickers:
         b_left, b_right = st.columns([4.2, 1.3])
         with b_left:
             details = []
-            if loaded_spec.max_volatility is not None:
-                details.append(f"Max Vol ≤ {loaded_spec.max_volatility:.2%}")
-            if loaded_spec.max_cvar_95 is not None:
-                details.append(f"95% Daily CVaR ≤ {loaded_spec.max_cvar_95:.2%}")
-            if loaded_spec.min_liquidity_pct > 0:
-                details.append(f"Liquidity Floor ≥ {loaded_spec.min_liquidity_pct:.1%}")
-            if loaded_spec.excluded_tickers:
-                details.append(f"Excluded: {', '.join(loaded_spec.excluded_tickers)}")
-            if loaded_spec.max_weights:
-                caps = ", ".join(f"{k}≤{v:.0%}" for k, v in loaded_spec.max_weights.items())
-                details.append(f"Overrides: {caps}")
+            if loaded_spec is not None:
+                if loaded_spec.max_volatility is not None:
+                    details.append(f"Max Vol ≤ {loaded_spec.max_volatility:.2%}")
+                if loaded_spec.max_cvar_95 is not None:
+                    details.append(f"95% Daily CVaR ≤ {loaded_spec.max_cvar_95:.2%}")
+                if loaded_spec.min_liquidity_pct > 0:
+                    details.append(f"Liquidity Floor ≥ {loaded_spec.min_liquidity_pct:.1%}")
+                if loaded_spec.excluded_tickers:
+                    details.append(f"Excluded: {', '.join(loaded_spec.excluded_tickers)}")
+                if loaded_spec.max_weights:
+                    caps = ", ".join(f"{k}≤{v:.0%}" for k, v in loaded_spec.max_weights.items())
+                    details.append(f"Overrides: {caps}")
+            if handoff_tickers:
+                details.append(f"Signal Bus Funnel: {len(handoff_tickers)} tickers")
+            title_txt = banner_title or (
+                f"Filtered Universe from Signal Bus — {mandate_ctx['client_name']}"
+                if mandate_ctx and mandate_ctx.get("client_name")
+                else "Filtered Signal Bus Universe"
+            )
+            detail_txt = f" ({banner_detail})" if banner_detail else ""
             st.info(
-                f"🏛️ **{banner_title}** ({banner_detail})  \n"
+                f"🏛️ **{title_txt}**{detail_txt}  \n"
                 + (" · ".join(details) if details else "Standard compiled IPS constraints active.")
             )
         with b_right:
             if st.button("Reset to Freeform Sandbox", type="secondary", use_container_width=True):
+                clear_handoff_tickers()
                 st.query_params.clear()
                 st.rerun()
 
-    # --- Sidebar Controls (IPS-seeded or Freeform defaults) ---
+    # --- Sidebar Controls (Signal Bus / IPS-seeded or Freeform defaults) ---
     with st.sidebar:
         st.header("Quant Sandbox Controls")
-        if ips_mode:
-            if st.button("← Back to IPS Governance Suite", use_container_width=True):
+        if ips_mode or handoff_tickers:
+            if st.button("← Back to 2. Signal Bus", use_container_width=True):
+                st.switch_page("pages/signal_bus.py")
+            if st.button("← Back to 1. IPS Studio", use_container_width=True):
                 st.switch_page("pages/ips_workbench.py")
-            st.caption("Controls pre-loaded from active PostgreSQL IPS version.")
+            st.caption("Controls pre-loaded from active mandate / Signal Bus funnel.")
 
-        default_tickers_str = ", ".join(loaded_spec.tickers) if ips_mode and loaded_spec else DEFAULT_TICKERS
+        if handoff_tickers:
+            # Cap initial freeform basket to 16 tickers to keep initial interactive solve snappy.
+            default_tickers_str = ", ".join(handoff_tickers[:16])
+        elif ips_mode and loaded_spec:
+            default_tickers_str = ", ".join(loaded_spec.tickers)
+        else:
+            default_tickers_str = DEFAULT_TICKERS
         raw_tickers = st.text_area(
             "Ticker Basket",
             value=default_tickers_str,
@@ -239,12 +285,21 @@ def render_quant_sandbox() -> None:
         st.error(str(exc))
         st.stop()
 
-    with st.spinner("Loading cached Yahoo Finance market history..."):
+    with st.spinner("Loading cached market history (BigQuery Gold ETFs + yfinance fallback)..."):
         try:
-            bundle, full_history = load_market_data(tuple(tickers), lookback_years)
+            bundle, full_history, source_map = load_market_data_with_sources(tuple(tickers), lookback_years)
         except DataValidationError as exc:
             st.error(str(exc))
             st.stop()
+
+    bq_cnt = sum(1 for t in tickers if source_map.get(t) == "bigquery")
+    yf_cnt = sum(1 for t in tickers if source_map.get(t) == "yfinance")
+    if bq_cnt > 0 and yf_cnt > 0:
+        data_badge = f"BigQuery ETF Cache ({bq_cnt}) + Live yfinance Fallback ({yf_cnt})"
+    elif bq_cnt > 0:
+        data_badge = f"BigQuery Gold ETF Cache ({bq_cnt}/{len(tickers)})"
+    else:
+        data_badge = f"Live yfinance Fallback ({yf_cnt}/{len(tickers)})"
 
     if bundle.truncated:
         st.info(
@@ -370,6 +425,7 @@ def render_quant_sandbox() -> None:
     st.caption(
         f"Active Objective: **{active_portfolio.name}** | "
         f"Estimator: **{cov_label}** | "
+        f"Data Source: **`{data_badge}`** | "
         f"Sample: **{bundle.start_date.strftime('%Y-%m-%d')} → {bundle.end_date.strftime('%Y-%m-%d')}** "
         f"({len(stats.daily_returns):,} trading days) | "
         f"Risk-Free Rate: **{risk_free_rate:.2%}**"

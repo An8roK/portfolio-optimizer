@@ -37,15 +37,22 @@ def _synthetic_prices(seed: int = 11, n_days: int = 900) -> pd.DataFrame:
 
 
 def test_core_engine_has_zero_streamlit_imports() -> None:
-    engine_dir = Path(__file__).resolve().parents[1] / "core" / "engine"
-    for py_file in engine_dir.glob("*.py"):
-        tree = ast.parse(py_file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith("streamlit"), f"Streamlit import in {py_file.name}"
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                assert not node.module.startswith("streamlit"), f"Streamlit import in {py_file.name}"
+    core_root = Path(__file__).resolve().parents[1] / "core"
+    for subdir in ("engine", "signals", "ips"):
+        pkg_dir = core_root / subdir
+        assert pkg_dir.is_dir(), f"Expected core/{subdir} directory to exist"
+        for py_file in pkg_dir.glob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        assert not alias.name.startswith("streamlit"), (
+                            f"Streamlit import in core/{subdir}/{py_file.name}"
+                        )
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    assert not node.module.startswith("streamlit"), (
+                        f"Streamlit import in core/{subdir}/{py_file.name}"
+                    )
 
 
 def test_ledoit_wolf_shrinkage_is_psd_and_bounded() -> None:

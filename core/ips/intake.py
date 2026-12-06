@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+import numpy as np
+import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
 from core.engine.contracts import ConstraintSpec, OptimizationObjective
@@ -12,6 +14,18 @@ RiskLevel = Literal["Low", "Moderate", "High"]
 AccountType = Literal["Taxable", "Tax-Deferred", "Tax-Exempt"]
 InvestmentStage = Literal["Accumulation", "Transition", "Distribution", "Perpetual"]
 ConflictSeverity = Literal["HIGH", "MEDIUM", "INFO"]
+HorizonType = Literal["FINITE", "PERPETUAL"]
+CreditVetoTier = Literal["NONE", "DISTRESSED", "ELEVATED", "WATCH"]
+RebalanceCadence = Literal["Monthly", "Quarterly", "Threshold-Only"]
+
+ALL_ASSET_CLASSES: tuple[str, ...] = (
+    "Equities",
+    "Sovereign Bonds",
+    "Credit",
+    "Real Assets",
+    "Cash",
+)
+ALL_MARKETS: tuple[str, ...] = ("US", "India", "Dev Ex-US", "EM")
 
 RISK_ORDER: dict[RiskLevel, int] = {"Low": 0, "Moderate": 1, "High": 2}
 # Realistic long-term gross annualized return capacities by governing risk tier.
@@ -80,6 +94,21 @@ class RRTTLLUProfile(BaseModel):
     risk_free_rate: float = Field(default=0.0425, ge=0.0, le=0.15)
     lookback_years: int = Field(default=5, ge=1, le=10)
     unique_notes: str = Field(default="")
+
+    # Phase 1 Hub-and-Spoke Slider-First & Universe Funnel Fields (backward-compatible defaults)
+    horizon_type: HorizonType = Field(default="FINITE")
+    eligible_asset_classes: list[str] = Field(default_factory=lambda: list(ALL_ASSET_CLASSES))
+    eligible_markets: list[str] = Field(default_factory=lambda: list(ALL_MARKETS))
+    credit_veto_tier: CreditVetoTier = Field(default="ELEVATED")
+    max_satellite_holdings: int = Field(default=10, ge=0, le=20)
+    satellite_sleeve_cap_pct: float = Field(default=20.0, ge=0.0, le=40.0)
+    min_factor_coverage_pct: float = Field(default=50.0, ge=0.0, le=100.0)
+    taa_tilt_budget_pct: float = Field(default=10.0, ge=0.0, le=15.0)
+    est_slippage_bps: float = Field(default=10.0, ge=0.0, le=50.0)
+    no_trade_buffer_pct: float = Field(default=0.5, ge=0.0, le=3.0)
+    rebalance_cadence: RebalanceCadence = Field(default="Quarterly")
+    glidepath_enabled: bool = Field(default=True)
+    archetype_name: str | None = Field(default=None)
 
     @field_validator("investment_universe", "excluded_tickers", mode="before")
     @classmethod
@@ -325,3 +354,113 @@ def _fmt_diff_val(val: Any) -> str:
     if isinstance(val, list):
         return ", ".join(str(x) for x in val) if val else "None"
     return "None" if val is None else str(val)
+
+
+def create_default_max_universe_profile(
+    portfolio_value: float = 1_000_000.0,
+    tax_bracket: float = 0.32,
+    horizon_years: int = 15,
+) -> RRTTLLUProfile:
+    """Return a clean starter profile spanning the maximum 220-asset Signal Bus universe.
+
+    Brand-new clients begin completely unfiltered (all 5 asset classes, all 4 markets,
+    20 max satellites, credit veto NONE, 0% coverage floor, zero exclusions) so advisors
+    can watch the subtractive funnel progressively tighten as controls are adjusted.
+    """
+    return RRTTLLUProfile(
+        target_annual_return=0.08,
+        risk_ability="High",
+        risk_willingness="Moderate",
+        max_acceptable_drawdown=0.22,
+        horizon_years=horizon_years,
+        horizon_type="FINITE",
+        tax_bracket=tax_bracket,
+        portfolio_value=portfolio_value,
+        annual_contribution=50_000.0,
+        annual_withdrawal=0.0,
+        near_term_cash_need_12m=25_000.0,
+        emergency_reserve_pct=0.05,
+        investment_universe=["VTI", "VXUS", "BND", "SGOV", "GLD"],
+        excluded_tickers=[],
+        eligible_asset_classes=list(ALL_ASSET_CLASSES),
+        eligible_markets=list(ALL_MARKETS),
+        credit_veto_tier="NONE",
+        max_satellite_holdings=20,
+        satellite_sleeve_cap_pct=25.0,
+        min_factor_coverage_pct=0.0,
+        taa_tilt_budget_pct=10.0,
+        est_slippage_bps=10.0,
+        no_trade_buffer_pct=0.5,
+        rebalance_cadence="Quarterly",
+        glidepath_enabled=True,
+        archetype_name="Custom (Max Universe)",
+    )
+
+
+def compute_risk_glidepath(profile: RRTTLLUProfile) -> pd.DataFrame:
+    """Generate the horizon-by-year volatility, equity ceiling, and defensive floor glidepath.
+
+    PERPETUAL mandates (or disabled glidepath) maintain a flat steady-state risk budget;
+    FINITE mandates smoothly de-risk toward conservative terminal bounds as remaining years shrink.
+    """
+    ability_rank = RISK_ORDER[profile.risk_ability]
+    willing_rank = RISK_ORDER[profile.risk_willingness]
+    gov_tier: RiskLevel = (
+        profile.risk_ability if ability_rank <= willing_rank else profile.risk_willingness
+    )
+
+    tier_vol_start = {"Low": 0.11, "Moderate": 0.16, "High": 0.22}[gov_tier]
+    tier_eq_start = {"Low": 0.40, "Moderate": 0.70, "High": 0.90}[gov_tier]
+
+    dd_vol_cap = max(profile.max_acceptable_drawdown / 2.15, 0.06)
+    start_vol = (
+        profile.max_volatility_override
+        if profile.max_volatility_override is not None
+        else min(tier_vol_start, dd_vol_cap)
+    )
+    if profile.horizon_years <= 3 and profile.horizon_type == "FINITE":
+        start_vol = min(start_vol, 0.10)
+    elif profile.horizon_years <= 5 and profile.horizon_type == "FINITE":
+        start_vol = min(start_vol, 0.13)
+
+    equities_allowed = "Equities" in set(profile.eligible_asset_classes)
+    start_eq = tier_eq_start if equities_allowed else 0.0
+    if equities_allowed and profile.max_acceptable_drawdown <= 0.12:
+        start_eq = min(start_eq, 0.35)
+
+    # Terminal conservative bounds approached at year 0 of a finite horizon.
+    end_vol = min(start_vol, 0.075)
+    end_eq = min(start_eq, 0.25) if equities_allowed else 0.0
+    start_sat = profile.satellite_sleeve_cap_pct if equities_allowed else 0.0
+    end_sat = min(start_sat, 5.0) if equities_allowed else 0.0
+
+    span_years = max(int(profile.horizon_years), 1)
+    if profile.horizon_type == "PERPETUAL":
+        span_years = max(span_years, 25)
+
+    rows: list[dict[str, float | int]] = []
+    for yr in range(0, span_years + 1):
+        rem = span_years - yr
+        if profile.horizon_type == "PERPETUAL" or not profile.glidepath_enabled:
+            progress = 0.0
+        else:
+            # Smooth concave de-risking curve accelerating in the final 10 years before goal date.
+            frac = yr / max(span_years, 1)
+            progress = float(np.power(frac, 1.55))
+
+        vol_cap = start_vol - (start_vol - end_vol) * progress
+        eq_cap = start_eq - (start_eq - end_eq) * progress
+        sat_cap = start_sat - (start_sat - end_sat) * progress
+        def_floor = max(0.0, 1.0 - eq_cap)
+
+        rows.append(
+            {
+                "year": yr,
+                "remaining_years": rem,
+                "max_volatility_pct": round(vol_cap * 100.0, 2),
+                "max_equity_pct": round(eq_cap * 100.0, 2),
+                "min_defensive_pct": round(def_floor * 100.0, 2),
+                "satellite_cap_pct": round(sat_cap, 2),
+            }
+        )
+    return pd.DataFrame(rows)

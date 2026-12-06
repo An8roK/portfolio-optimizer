@@ -121,6 +121,19 @@ def compile_ips_to_constraints(
         risk_free_rate=profile.risk_free_rate,
         lookback_years=profile.lookback_years,
         use_ledoit_wolf=True,
+        horizon_type=profile.horizon_type,
+        eligible_asset_classes=list(profile.eligible_asset_classes),
+        eligible_markets=list(profile.eligible_markets),
+        credit_veto_tier=profile.credit_veto_tier,
+        max_satellite_holdings=profile.max_satellite_holdings,
+        satellite_sleeve_cap_pct=profile.satellite_sleeve_cap_pct,
+        min_factor_coverage_pct=profile.min_factor_coverage_pct,
+        taa_tilt_budget_pct=profile.taa_tilt_budget_pct,
+        est_slippage_bps=profile.est_slippage_bps,
+        no_trade_buffer_pct=profile.no_trade_buffer_pct,
+        rebalance_cadence=profile.rebalance_cadence,
+        glidepath_enabled=profile.glidepath_enabled,
+        archetype_name=profile.archetype_name,
     )
 
     conflicts = detect_policy_conflicts(profile, compiled_spec=spec)
