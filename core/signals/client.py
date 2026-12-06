@@ -346,3 +346,79 @@ class BigQuerySignalBusClient:
         pivoted = pivoted.sort_index()
         pivoted.columns.name = None
         return pivoted
+
+    def fetch_macro_history(self, start_date: str = "2019-01-01") -> pd.DataFrame:
+        """Read full monthly macro cycle phase history from signals_macro for causal walk-forward replay."""
+        clean_start = str(start_date).strip()[:10]
+        table = f"`{self.project_id}.signals_macro.v1_cycle_phase_monthly`"
+        sql = f"""
+            SELECT
+                region_code,
+                region_name,
+                as_of_date AS date,
+                phase_label AS cycle_phase,
+                cycle_level,
+                cycle_velocity AS cycle_momentum,
+                phase_angle_deg,
+                amplitude,
+                inflation_z,
+                kalman_var,
+                rec_prob_12m AS recession_prob_12m,
+                benchmark_etf
+            FROM {table}
+            WHERE as_of_date >= DATE '{clean_start}'
+            ORDER BY as_of_date ASC, region_code ASC
+        """
+        df = self._run_df(sql)
+        if df is None or df.empty:
+            return pd.DataFrame(
+                columns=[
+                    "region_code",
+                    "region_name",
+                    "date",
+                    "cycle_phase",
+                    "cycle_level",
+                    "cycle_momentum",
+                    "phase_angle_deg",
+                    "amplitude",
+                    "inflation_z",
+                    "kalman_var",
+                    "recession_prob_12m",
+                    "benchmark_etf",
+                ]
+            )
+        df["date"] = pd.to_datetime(df["date"]).dt.tz_localize(None)
+        df["region_code"] = df["region_code"].astype(str).str.strip().str.upper()
+        return df.sort_values(["date", "region_code"]).reset_index(drop=True)
+
+    def fetch_credit_spread_history(self, start_date: str = "2019-01-01") -> pd.DataFrame:
+        """Read daily US credit spread regime history from signals_credit for causal walk-forward replay."""
+        clean_start = str(start_date).strip()[:10]
+        table = f"`{self.project_id}.signals_credit.v1_market_spreads`"
+        sql = f"""
+            SELECT
+                trade_date,
+                hy_oas_bps,
+                ig_oas_bps,
+                hy_oas_z_3y,
+                spread_regime,
+                moodys_baa_10y_bps AS moodys_baa10y_bps
+            FROM {table}
+            WHERE trade_date >= DATE '{clean_start}'
+            ORDER BY trade_date ASC
+        """
+        df = self._run_df(sql)
+        if df is None or df.empty:
+            return pd.DataFrame(
+                columns=[
+                    "trade_date",
+                    "hy_oas_bps",
+                    "ig_oas_bps",
+                    "hy_oas_z_3y",
+                    "spread_regime",
+                    "moodys_baa10y_bps",
+                ]
+            )
+        df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.tz_localize(None)
+        df["spread_regime"] = df["spread_regime"].fillna("NEUTRAL").astype(str).str.strip().str.upper()
+        return df.sort_values("trade_date").reset_index(drop=True)
