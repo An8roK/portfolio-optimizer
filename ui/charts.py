@@ -1871,12 +1871,18 @@ def plot_alpha_attribution_waterfall(metrics: ShadowNavMetrics) -> go.Figure:
     _apply_base_layout(
         fig,
         title="Active Alpha Decomposition (System Signal vs. Human Override)",
-        height=390,
+        height=410,
         xaxis_title=None,
         yaxis_title="Cumulative Active Alpha (bps)",
     )
+    endpoints = [0.0, sys_bps, sys_bps + hum_bps, tot_bps]
+    lo_y = min(endpoints)
+    hi_y = max(endpoints)
+    span = max(hi_y - lo_y, 60.0)
+    pad = span * 0.26
+    fig.update_yaxes(range=[lo_y - pad, hi_y + pad])
     fig.add_hline(y=0.0, line_width=1.2, line_color=AXIS_LINE_COLOR)
-    fig.update_layout(showlegend=False, margin=dict(l=62, r=28, t=66, b=64))
+    fig.update_layout(showlegend=False, margin=dict(l=62, r=28, t=66, b=82))
     return fig
 
 
