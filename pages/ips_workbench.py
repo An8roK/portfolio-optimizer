@@ -168,14 +168,15 @@ def _profile_differs_from_saved(base: RRTTLLUProfile, live: RRTTLLUProfile) -> b
 def render_ips_workbench() -> None:
     snapshot = load_signal_bus_snapshot()
 
-    # --- Load Clients from PostgreSQL (or gracefully fall back to 7 in-memory presets) ---
+    # --- Load Clients from PostgreSQL (auto-seeding any missing Phase-1 personas idempotently) ---
     db_available = True
     db_error_msg: str | None = None
     clients: list[Any] = []
     try:
         with get_session() as session:
             clients = list_clients(session)
-            if not clients:
+            existing_names = {c.name for c in clients}
+            if any(p.name not in existing_names for p in PERSONA_PRESETS):
                 seed_database()
                 clients = list_clients(session)
     except (DatabaseConfigError, SQLAlchemyError) as exc:
@@ -201,18 +202,6 @@ def render_ips_workbench() -> None:
                 options=list(client_options.keys()),
                 format_func=lambda cid: client_options[cid],
             )
-
-            existing_names = {c.name for c in clients}
-            missing_presets = [p.name for p in PERSONA_PRESETS if p.name not in existing_names]
-            if missing_presets:
-                if st.button(
-                    f"+ Seed {len(missing_presets)} New Phase-1 Personas",
-                    use_container_width=True,
-                    help="Idempotently adds any new personas without modifying existing clients.",
-                ):
-                    res = seed_database()
-                    st.success(f"Added {res['created']} persona(s).")
-                    st.rerun()
 
             with st.expander("+ Create New Client (Max Universe)", expanded=False):
                 with st.form("new_client_form", clear_on_submit=True):
@@ -635,9 +624,9 @@ def render_ips_workbench() -> None:
             )
             ra_c, rw_c = st.columns(2)
             with ra_c:
-                st.selectbox("Risk Ability", options=["Low", "Moderate", "High"], key=f"{prefix}_risk_ability")
+                st.select_slider("Risk Ability", options=["Low", "Moderate", "High"], key=f"{prefix}_risk_ability")
             with rw_c:
-                st.selectbox("Risk Willingness", options=["Low", "Moderate", "High"], key=f"{prefix}_risk_willingness")
+                st.select_slider("Risk Willingness", options=["Low", "Moderate", "High"], key=f"{prefix}_risk_willingness")
 
         with g2:
             st.markdown("**2. Universe Funnel & Sleeve Controls**")
@@ -753,7 +742,7 @@ def render_ips_workbench() -> None:
                 st.text_area("Liquidity Milestones (Year, Amount, Label)", height=72, key=f"{prefix}_milestones")
                 st.text_area("Unique Fiduciary Notes", height=64, key=f"{prefix}_notes")
 
-        st.markdown("#### Active CFA Policy Conflict Audit")
+        st.markdown("#### Active Policy Conflict Audit")
         _render_conflict_banners(live_conflicts)
 
         # Save / Forward CTA Row

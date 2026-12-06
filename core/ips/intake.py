@@ -45,7 +45,7 @@ class LiquidityMilestone(BaseModel):
 
 
 class RRTTLLUProfile(BaseModel):
-    """CFA-standard RRTTLLU Investment Policy Statement intake schema."""
+    """Institutional RRTTLLU Investment Policy Statement (IPS) intake schema."""
 
     # R — Return Objectives
     target_annual_return: float = Field(default=0.075, ge=0.0, le=0.35)
@@ -141,7 +141,7 @@ def detect_policy_conflicts(
     compiled_spec: ConstraintSpec | None = None,
     achievable_return: float | None = None,
 ) -> list[ConflictFlag]:
-    """Audit RRTTLLU inputs for CFA-standard policy inconsistencies and risk mismatches."""
+    """Audit RRTTLLU inputs for fiduciary IPS policy inconsistencies and risk mismatches."""
     flags: list[ConflictFlag] = []
 
     ability_rank = RISK_ORDER[profile.risk_ability]
@@ -150,7 +150,7 @@ def detect_policy_conflicts(
         profile.risk_ability if ability_rank <= willing_rank else profile.risk_willingness
     )
 
-    # 1. Ability vs. Willingness gap (CFA rule: conservative side governs).
+    # 1. Ability vs. Willingness gap (fiduciary IPS standard: conservative side governs).
     if ability_rank != willing_rank:
         severity: ConflictSeverity = "HIGH" if abs(ability_rank - willing_rank) == 2 else "MEDIUM"
         if ability_rank > willing_rank:

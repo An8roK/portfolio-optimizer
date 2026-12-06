@@ -734,14 +734,14 @@ def plot_universe_funnel(funnel: UniverseFunnelResult) -> go.Figure:
     labels = [s.stage_name for s in funnel.stages]
     values = [s.total_count for s in funnel.stages]
     texts = [
-        f"{s.total_count}  ({s.etf_count} ETFs · {s.equity_count} Eq)"
+        f"<b>{s.total_count}  ({s.etf_count} ETFs · {s.equity_count} Eq)</b>"
         for s in funnel.stages
     ]
     custom = [
         [s.etf_count, s.equity_count, s.dropped_count, s.description]
         for s in funnel.stages
     ]
-    colors = ["#475569", "#3B82F6", "#06B6D4", "#F59E0B", "#22C55E"]
+    colors = ["#475569", "#2563EB", "#0891B2", "#D97706", "#16A34A"]
 
     fig = go.Figure(
         go.Funnel(
@@ -750,6 +750,8 @@ def plot_universe_funnel(funnel: UniverseFunnelResult) -> go.Figure:
             text=texts,
             textposition="inside",
             textinfo="text",
+            textfont=dict(color="#FFFFFF", size=12, family=FONT_FAMILY),
+            insidetextfont=dict(color="#FFFFFF", size=12, family=FONT_FAMILY),
             marker=dict(color=colors[: len(labels)], line=dict(width=1.2, color="rgba(15,23,42,0.45)")),
             connector=dict(line=dict(color="rgba(148,163,184,0.30)", width=1.5, dash="dot")),
             customdata=custom,
@@ -825,15 +827,24 @@ def plot_risk_glidepath(glidepath_df: pd.DataFrame, profile: RRTTLLUProfile) -> 
     _apply_base_layout(
         fig,
         title=f"Risk Glidepath & Sleeve Ceiling — {mode_label}",
-        height=390,
+        height=410,
         xaxis_title="Years Elapsed in Mandate",
         yaxis_title="Allocation / Volatility Ceiling (%)",
     )
     fig.update_yaxes(ticksuffix="%", range=[0, 105])
     fig.update_layout(
         hovermode="x unified",
-        margin=dict(l=58, r=28, t=78, b=48),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        title=dict(y=0.96, yanchor="top"),
+        margin=dict(l=58, r=28, t=75, b=78),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.22,
+            xanchor="left",
+            x=0.0,
+            bgcolor="rgba(0,0,0,0)",
+            font=dict(size=11),
+        ),
     )
     return fig
 

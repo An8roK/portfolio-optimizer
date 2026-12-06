@@ -100,49 +100,45 @@ def render_process_ribbon(
             badge_color = "#94A3B8"
 
         cards_html.append(
-            f"""
-            <div style="flex:1; min-width:165px; border:{border}; background:{bg};
-                        border-radius:10px; padding:0.55rem 0.78rem; display:flex;
-                        flex-direction:column; gap:0.2rem;">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem;">
-                    <span style="font-weight:650; font-size:0.83rem; color:{title_color};">{html.escape(label)}</span>
-                    <span style="font-size:0.65rem; font-weight:700; letter-spacing:0.04em;
-                                 padding:0.1rem 0.42rem; border-radius:999px;
-                                 background:{badge_bg}; color:{badge_color};">{html.escape(badge)}</span>
-                </div>
-                <span style="font-size:0.74rem; opacity:0.74;">{html.escape(subtitle)}</span>
-            </div>
-            """
+            f'<div style="flex:1; min-width:165px; border:{border}; background:{bg}; '
+            f'border-radius:10px; padding:0.52rem 0.76rem; display:flex; flex-direction:column; gap:0.18rem; '
+            f'font-family:Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif;">'
+            f'<div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem;">'
+            f'<span style="font-weight:650; font-size:0.82rem; color:{title_color};">{html.escape(label)}</span>'
+            f'<span style="font-size:0.64rem; font-weight:700; letter-spacing:0.04em; padding:0.10rem 0.42rem; '
+            f'border-radius:999px; background:{badge_bg}; color:{badge_color};">{html.escape(badge)}</span>'
+            f'</div>'
+            f'<span style="font-size:0.73rem; opacity:0.74;">{html.escape(subtitle)}</span>'
+            f'</div>'
         )
 
     mandate_bar = ""
     if mandate_label:
         funnel_part = (
-            f" &nbsp;·&nbsp; <span style='opacity:0.85;'>{html.escape(funnel_summary)}</span>"
+            f" &nbsp;&middot;&nbsp; <span style='opacity:0.85;'>{html.escape(funnel_summary)}</span>"
             if funnel_summary
             else ""
         )
-        mandate_bar = f"""
-        <div style="margin-top:0.42rem; font-size:0.80rem; display:flex; align-items:center;
-                    gap:0.45rem; opacity:0.92;">
-            <span style="padding:0.12rem 0.5rem; border-radius:999px; font-weight:600;
-                         background:rgba(20, 184, 166, 0.16); border:1px solid rgba(20, 184, 166, 0.38);
-                         color:#2DD4BF;">ACTIVE MANDATE</span>
-            <span><strong>{html.escape(mandate_label)}</strong>{funnel_part}</span>
-        </div>
-        """
+        mandate_bar = (
+            '<div style="margin-top:0.45rem; font-size:0.80rem; display:flex; flex-wrap:wrap; '
+            'align-items:center; gap:0.45rem; opacity:0.92; '
+            'font-family:Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif;">'
+            '<span style="padding:0.12rem 0.52rem; border-radius:999px; font-weight:650; '
+            'background:rgba(20, 184, 166, 0.16); border:1px solid rgba(20, 184, 166, 0.38); '
+            'color:#2DD4BF;">ACTIVE MANDATE</span>'
+            f'<span><strong>{html.escape(mandate_label)}</strong>{funnel_part}</span>'
+            '</div>'
+        )
 
-    st.markdown(
-        f"""
-        <div style="margin-bottom:0.85rem;">
-            <div style="display:flex; flex-wrap:wrap; gap:0.55rem; align-items:stretch;">
-                {''.join(cards_html)}
-            </div>
-            {mandate_bar}
-        </div>
-        """,
-        unsafe_allow_html=True,
+    ribbon_html = (
+        '<div style="margin-bottom:0.55rem;">'
+        '<div style="display:flex; flex-wrap:wrap; gap:0.55rem; align-items:stretch;">'
+        f'{"".join(cards_html)}'
+        '</div>'
+        f'{mandate_bar}'
+        '</div>'
     )
+    st.html(ribbon_html)
 
 
 def render_signal_bus_pill(snapshot: SignalBusSnapshot) -> None:
@@ -174,21 +170,19 @@ def render_signal_bus_pill(snapshot: SignalBusSnapshot) -> None:
         f"ETFs ({len(snapshot.etfs)})"
     )
 
-    st.markdown(
-        f"""
-        <div style="display:inline-flex; flex-wrap:wrap; align-items:center; gap:0.55rem;
-                    padding:0.32rem 0.78rem; border-radius:999px; margin-bottom:0.75rem;
-                    background:{bg}; border:1px solid {border}; font-size:0.79rem;">
-            <span style="width:8px; height:8px; border-radius:50%; background:{dot};
-                         display:inline-block;"></span>
-            <strong>{html.escape(status_txt)}</strong>
-            <span style="opacity:0.6;">·</span>
-            <span><strong>{snapshot.total_bus_assets}</strong> Bus Assets</span>
-            <span style="opacity:0.6;">·</span>
-            <span style="opacity:0.88;">{html.escape(spoke_summary)}</span>
-            <span style="opacity:0.6;">·</span>
-            <span style="opacity:0.82;">Fresh as of <code>{html.escape(as_of)}</code></span>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    pill_html = (
+        f'<div style="display:inline-flex; flex-wrap:wrap; align-items:center; gap:0.50rem; '
+        f'padding:0.32rem 0.78rem; border-radius:999px; margin-bottom:0.45rem; '
+        f'background:{bg}; border:1px solid {border}; font-size:0.79rem; '
+        f'font-family:Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif;">'
+        f'<span style="width:8px; height:8px; border-radius:50%; background:{dot}; display:inline-block;"></span>'
+        f'<strong>{html.escape(status_txt)}</strong>'
+        f'<span style="opacity:0.55;">&middot;</span>'
+        f'<span><strong>{snapshot.total_bus_assets}</strong> Bus Assets</span>'
+        f'<span style="opacity:0.55;">&middot;</span>'
+        f'<span style="opacity:0.88;">{html.escape(spoke_summary)}</span>'
+        f'<span style="opacity:0.55;">&middot;</span>'
+        f'<span style="opacity:0.82;">Fresh as of <code>{html.escape(as_of)}</code></span>'
+        f'</div>'
     )
+    st.html(pill_html)
