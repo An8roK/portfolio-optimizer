@@ -9,6 +9,7 @@ from core.ips.intake import RRTTLLUProfile
 from core.ips.presets import PERSONA_PRESETS, get_preset_by_name
 from core.signals.contracts import SpokeHealthStatus
 from core.signals.funnel import evaluate_universe_funnel
+from core.solver.runner import select_mandate_solver_universe
 from ui.cache import load_signal_bus_snapshot
 from ui.charts import (
     plot_credit_spreads,
@@ -105,7 +106,8 @@ def render_signal_bus_page() -> None:
     )
     funnel_statuses = funnel.status_by_ticker()
 
-    # Keep session context synchronized for Stage 3 handoff
+    # Keep session context synchronized for Stage 3 handoff with balanced multi-asset basket
+    balanced_tickers = select_mandate_solver_universe(funnel, max_assets=24)
     set_active_mandate_context(
         client_id=ctx.get("client_id") if ctx else None,
         client_name=client_name,
@@ -113,7 +115,7 @@ def render_signal_bus_page() -> None:
         ips_version_id=ips_version_id,
         version_num=version_num,
         profile=profile,
-        active_tickers=funnel.active_tickers,
+        active_tickers=balanced_tickers,
         customized=customized,
     )
 

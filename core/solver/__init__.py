@@ -24,6 +24,7 @@ from core.solver.runner import (
     build_asset_metadata_from_snapshot,
     build_friction_trade_sheet,
     run_solver_horse_race,
+    select_mandate_solver_universe,
     solve_portfolio,
 )
 from core.solver.views import (
@@ -54,6 +55,7 @@ __all__ = [
     "compute_reverse_mvo_prior",
     "infer_risk_aversion_delta",
     "run_solver_horse_race",
+    "select_mandate_solver_universe",
     "solve_bl_mvo",
     "solve_classic_mvo",
     "solve_gmv",

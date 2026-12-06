@@ -45,6 +45,7 @@ from core.solver.runner import (
     build_asset_metadata_from_snapshot,
     build_friction_trade_sheet,
     run_solver_horse_race,
+    select_mandate_solver_universe,
     solve_portfolio,
 )
 from core.solver.views import build_policy_prior_weights, infer_risk_aversion_delta
@@ -156,6 +157,7 @@ def render_quant_sandbox() -> None:
         portfolio_value = 1_000_000.0
         default_tickers_list: list[str] = [t.strip() for t in DEFAULT_TICKERS.split(",")]
         default_method = SolverMethod.BL_MVO
+        mandate_widget_key = "standalone"
 
         if mandate_mode:
             preset_names = [p.name for p in PERSONA_PRESETS]
@@ -168,33 +170,39 @@ def render_quant_sandbox() -> None:
                 n for n in preset_names if not (mandate_ctx and n == mandate_ctx.get("client_name") and ctx_label)
             ]
             chosen_mandate = st.selectbox("Client Mandate", options=selector_opts, key="stage3_mandate_picker")
+            mandate_widget_key = f"mandate_{chosen_mandate}"
 
             if ctx_label and chosen_mandate == ctx_label and mandate_ctx is not None:
                 prof = RRTTLLUProfile.model_validate(mandate_ctx["profile_json"])
-                active_base_spec = loaded_db_spec if (loaded_db_spec is not None and not mandate_ctx.get("customized")) else compile_ips_to_constraints(prof)[0]
+                active_base_spec = (
+                    loaded_db_spec
+                    if (loaded_db_spec is not None and not mandate_ctx.get("customized"))
+                    else compile_ips_to_constraints(prof)[0]
+                )
                 mandate_title = db_banner_title or f"{mandate_ctx['client_name']} · IPS v{mandate_ctx.get('version_num', 1)}"
                 mandate_subtitle = db_banner_detail or str(mandate_ctx.get("persona_tag", ""))
                 portfolio_value = float(prof.portfolio_value) if loaded_db_spec is None else db_port_val
                 default_method = _resolve_method_enum(active_base_spec.optimization_method)
 
-                handed_tickers = list(mandate_ctx.get("active_tickers", []))
-                if len(handed_tickers) >= 2:
-                    default_tickers_list = handed_tickers[:18]
+                # Always build the balanced multi-asset universe so defensive/fixed-income/cash ETFs
+                # and selected satellites are never sliced out alphabetically.
+                funnel = evaluate_universe_funnel(
+                    snapshot=snapshot,
+                    eligible_asset_classes=prof.eligible_asset_classes,
+                    eligible_markets=prof.eligible_markets,
+                    min_factor_coverage_pct=prof.min_factor_coverage_pct,
+                    credit_veto_tier=prof.credit_veto_tier,
+                    excluded_tickers=prof.excluded_tickers,
+                    max_satellite_holdings=prof.max_satellite_holdings,
+                    satellite_sleeve_cap_pct=prof.satellite_sleeve_cap_pct,
+                )
+                balanced = select_mandate_solver_universe(funnel, max_assets=24)
+                if len(balanced) >= 2:
+                    default_tickers_list = balanced
                 else:
-                    funnel = evaluate_universe_funnel(
-                        snapshot=snapshot,
-                        eligible_asset_classes=prof.eligible_asset_classes,
-                        eligible_markets=prof.eligible_markets,
-                        min_factor_coverage_pct=prof.min_factor_coverage_pct,
-                        credit_veto_tier=prof.credit_veto_tier,
-                        excluded_tickers=prof.excluded_tickers,
-                        max_satellite_holdings=prof.max_satellite_holdings,
-                        satellite_sleeve_cap_pct=prof.satellite_sleeve_cap_pct,
-                    )
+                    handed_tickers = list(mandate_ctx.get("active_tickers", []))
                     default_tickers_list = (
-                        funnel.active_tickers[:18]
-                        if len(funnel.active_tickers) >= 2
-                        else list(active_base_spec.tickers)
+                        handed_tickers[:24] if len(handed_tickers) >= 2 else list(active_base_spec.tickers)
                     )
             else:
                 preset = get_preset_by_name(chosen_mandate) or PERSONA_PRESETS[0]
@@ -214,11 +222,8 @@ def render_quant_sandbox() -> None:
                     max_satellite_holdings=prof.max_satellite_holdings,
                     satellite_sleeve_cap_pct=prof.satellite_sleeve_cap_pct,
                 )
-                default_tickers_list = (
-                    funnel.active_tickers[:18]
-                    if len(funnel.active_tickers) >= 2
-                    else list(prof.investment_universe)
-                )
+                balanced = select_mandate_solver_universe(funnel, max_assets=24)
+                default_tickers_list = balanced if len(balanced) >= 2 else list(prof.investment_universe)
 
         # Solver Method Picker (all 6 discrete methods in SOLVER_REGISTRY)
         method_options = list(SolverMethod)
@@ -227,6 +232,7 @@ def render_quant_sandbox() -> None:
             options=method_options,
             index=method_options.index(default_method),
             format_func=lambda m: SOLVER_DISPLAY_NAMES[m],
+            key=f"stage3_method_{mandate_widget_key}",
             help="Select any discrete solver from SOLVER_REGISTRY; compare all 6 in Tab 2.",
         )
         st.caption(SOLVER_SHORT_DESCRIPTIONS[selected_method])
@@ -234,13 +240,15 @@ def render_quant_sandbox() -> None:
         use_signal_views = st.toggle(
             "Use Live BigQuery Signal Bus Views",
             value=True,
+            key=f"stage3_views_{mandate_widget_key}",
             help="Feeds live Macro, Equity, and Credit views into Black-Litterman for matching tickers.",
         )
 
         raw_tickers = st.text_area(
             "Active Ticker Universe",
             value=", ".join(default_tickers_list),
-            height=78,
+            height=92,
+            key=f"stage3_tickers_{mandate_widget_key}",
             help="Core ETFs load from BigQuery Gold price cache; custom/single stocks fall back to yfinance.",
         )
 
@@ -250,6 +258,7 @@ def render_quant_sandbox() -> None:
             max_value=10,
             value=int(active_base_spec.lookback_years) if active_base_spec else 5,
             step=1,
+            key=f"stage3_lookback_{mandate_widget_key}",
         )
 
         c_rf, c_delta = st.columns(2)
@@ -261,6 +270,7 @@ def render_quant_sandbox() -> None:
                 value=round(active_base_spec.risk_free_rate * 100.0, 2) if active_base_spec else 4.25,
                 step=0.25,
                 format="%.2f",
+                key=f"stage3_rf_{mandate_widget_key}",
             )
             risk_free_rate = risk_free_pct / 100.0
         with c_delta:
@@ -272,11 +282,13 @@ def render_quant_sandbox() -> None:
                 value=float(default_delta),
                 step=0.25,
                 format="%.2f",
+                key=f"stage3_delta_{mandate_widget_key}",
             )
 
         use_ledoit_wolf = st.checkbox(
             "Ledoit-Wolf Covariance Shrinkage",
             value=bool(active_base_spec.use_ledoit_wolf) if active_base_spec else True,
+            key=f"stage3_lw_{mandate_widget_key}",
         )
 
         st.subheader("Position Bounds & Risk Caps")
@@ -289,6 +301,7 @@ def render_quant_sandbox() -> None:
                 value=round(active_base_spec.default_min_weight * 100.0, 1) if active_base_spec else 0.0,
                 step=1.0,
                 format="%.1f",
+                key=f"stage3_minw_{mandate_widget_key}",
             )
         with col_max:
             max_weight_pct = st.number_input(
@@ -298,6 +311,7 @@ def render_quant_sandbox() -> None:
                 value=round(active_base_spec.default_max_weight * 100.0, 1) if active_base_spec else 40.0,
                 step=5.0,
                 format="%.1f",
+                key=f"stage3_maxw_{mandate_widget_key}",
             )
         min_weight = min_weight_pct / 100.0
         max_weight = max_weight_pct / 100.0
@@ -305,6 +319,7 @@ def render_quant_sandbox() -> None:
         enable_vol_cap = st.checkbox(
             "Enforce Annualized Volatility Cap (SOCP)",
             value=(active_base_spec.max_volatility is not None) if active_base_spec else False,
+            key=f"stage3_vol_on_{mandate_widget_key}",
         )
         vol_cap_val: float | None = None
         if enable_vol_cap:
@@ -316,6 +331,7 @@ def render_quant_sandbox() -> None:
                 value=min(max(default_vc, 4.0), 35.0),
                 step=0.5,
                 format="%.1f%%",
+                key=f"stage3_vol_cap_{mandate_widget_key}",
             )
             vol_cap_val = vol_cap_pct / 100.0
 
@@ -326,6 +342,7 @@ def render_quant_sandbox() -> None:
             value=float(active_base_spec.taa_tilt_budget_pct) if active_base_spec else 10.0,
             step=1.0,
             format="±%.0f%%",
+            key=f"stage3_taa_{mandate_widget_key}",
         )
         slippage_bps = st.slider(
             "Est. Slippage / Friction (bps)",
@@ -334,6 +351,7 @@ def render_quant_sandbox() -> None:
             value=float(active_base_spec.est_slippage_bps) if active_base_spec else 10.0,
             step=1.0,
             format="%.0f bps",
+            key=f"stage3_slip_{mandate_widget_key}",
         )
         no_trade_buffer_pct = st.slider(
             "No-Trade Buffer (%)",
@@ -342,6 +360,7 @@ def render_quant_sandbox() -> None:
             value=float(active_base_spec.no_trade_buffer_pct) if active_base_spec else 0.5,
             step=0.25,
             format="%.2f%%",
+            key=f"stage3_buf_{mandate_widget_key}",
         )
 
         # Frontier objective selector (for Tab 4 Efficient Frontier & Monte Carlo)
@@ -649,87 +668,99 @@ def render_quant_sandbox() -> None:
             )
             st.dataframe(disp_trade, width="stretch", hide_index=True)
 
-    # === TAB 4: EFFICIENT FRONTIER, MONTE CARLO & CORRELATION (PRESERVED) ===
+    # === TAB 4: EFFICIENT FRONTIER, MONTE CARLO & CORRELATION (PRESERVED + UNCONSTRAINED FALLBACK) ===
     with t_frontier:
+        frontier_spec = effective_spec if mandate_mode else None
+        constrained_fallback_msg: str | None = None
         try:
-            frontier_spec = effective_spec if mandate_mode else None
             gmv = optimize_min_variance(stats, risk_free_rate, min_weight, eff_max_weight, spec=frontier_spec)
             tangency = optimize_max_sharpe(stats, risk_free_rate, min_weight, eff_max_weight, spec=frontier_spec)
-            equal_weight = compute_equal_weight_portfolio(stats, risk_free_rate)
-            min_f_ret, max_f_ret = get_feasible_return_range(
-                stats, min_weight, eff_max_weight, spec=frontier_spec
-            )
-
-            if frontier_objective == "Max Sharpe":
-                ref_port = tangency
-            elif frontier_objective == "Min Variance":
-                ref_port = gmv
-            else:
-                lo_r = gmv.expected_return
-                hi_r = max(max_f_ret, lo_r)
-                min_p, max_p = round(lo_r * 100.0, 2), round(hi_r * 100.0, 2)
-                with target_return_placeholder:
-                    if max_p <= min_p:
-                        t_ret = lo_r
-                    else:
-                        def_p = min(max(round(tangency.expected_return * 100.0, 2), min_p), max_p)
-                        t_ret = st.slider("Target Annual Return (%)", min_p, max_p, def_p, 0.10, format="%.2f%%") / 100.0
-                ref_port = optimize_target_return(
-                    stats, min(max(t_ret, min_f_ret), max_f_ret), risk_free_rate, min_weight, eff_max_weight, spec=frontier_spec
-                )
-
-            frontier_df = compute_efficient_frontier(
-                stats, risk_free_rate, min_weight, eff_max_weight, n_points=FRONTIER_POINTS, spec=frontier_spec
-            )
-            unconstrained_df = (
-                compute_efficient_frontier(stats, risk_free_rate, 0.0, 1.0, n_points=FRONTIER_POINTS, spec=None)
-                if frontier_spec is not None
-                else None
-            )
-            mc_df = run_monte_carlo(
-                stats, risk_free_rate, min_weight, eff_max_weight, n_portfolios=DEFAULT_MC_PORTFOLIOS, spec=frontier_spec
-            )
-
-            show_full_tail = False
-            if effective_spec.max_volatility is not None:
-                show_full_tail = st.toggle("Show full unconstrained tail", value=False)
-
-            frontier_fig = plot_efficient_frontier(
-                mc_df=mc_df,
-                frontier_df=frontier_df,
-                tangency=tangency,
-                gmv=gmv,
-                equal_weight=equal_weight,
-                risk_free_rate=risk_free_rate,
-                selected_portfolio=ref_port,
-                unconstrained_frontier_df=unconstrained_df,
-                max_volatility_cap=effective_spec.max_volatility,
-                show_full_unconstrained_tail=show_full_tail,
-                active_solver_result=primary_result,
-            )
-            st.plotly_chart(frontier_fig, theme="streamlit", width="stretch")
-
-            c_l, c_r = st.columns(2)
-            with c_l:
-                st.plotly_chart(
-                    plot_ips_weights(
-                        weights=primary_weights_series,
-                        min_weight=min_weight,
-                        max_weight=eff_max_weight,
-                        title=f"Optimal Weights ({primary_result.display_name})",
-                    ),
-                    theme="streamlit",
-                    width="stretch",
-                )
-            with c_r:
-                st.plotly_chart(plot_correlation_heatmap(stats.corr_matrix), theme="streamlit", width="stretch")
-
-            summary_ports = [tangency, gmv, equal_weight]
-            if ref_port.name == "Target Return":
-                summary_ports.insert(0, ref_port)
-            st.dataframe(_build_portfolio_summary_table(summary_ports), width="stretch", hide_index=True)
         except OptimizationError as fr_exc:
-            st.warning(f"Classic SLSQP frontier skipped under tight IPS bounds: {fr_exc}")
+            # Gracefully fall back to the unconstrained frontier while notifying the user why.
+            constrained_fallback_msg = str(fr_exc)
+            frontier_spec = None
+            gmv = optimize_min_variance(stats, risk_free_rate, min_weight, eff_max_weight, spec=None)
+            tangency = optimize_max_sharpe(stats, risk_free_rate, min_weight, eff_max_weight, spec=None)
+
+        if constrained_fallback_msg:
+            st.info(
+                f"Constrained frontier could not be solved on this custom basket ({constrained_fallback_msg}). "
+                "Displaying the unconstrained Efficient Frontier and Monte Carlo cloud alongside the active solver."
+            )
+
+        equal_weight = compute_equal_weight_portfolio(stats, risk_free_rate)
+        min_f_ret, max_f_ret = get_feasible_return_range(
+            stats, min_weight, eff_max_weight, spec=frontier_spec
+        )
+
+        if frontier_objective == "Max Sharpe":
+            ref_port = tangency
+        elif frontier_objective == "Min Variance":
+            ref_port = gmv
+        else:
+            lo_r = gmv.expected_return
+            hi_r = max(max_f_ret, lo_r)
+            min_p, max_p = round(lo_r * 100.0, 2), round(hi_r * 100.0, 2)
+            with target_return_placeholder:
+                if max_p <= min_p:
+                    t_ret = lo_r
+                else:
+                    def_p = min(max(round(tangency.expected_return * 100.0, 2), min_p), max_p)
+                    t_ret = st.slider("Target Annual Return (%)", min_p, max_p, def_p, 0.10, format="%.2f%%") / 100.0
+            ref_port = optimize_target_return(
+                stats, min(max(t_ret, min_f_ret), max_f_ret), risk_free_rate, min_weight, eff_max_weight, spec=frontier_spec
+            )
+
+        frontier_df = compute_efficient_frontier(
+            stats, risk_free_rate, min_weight, eff_max_weight, n_points=FRONTIER_POINTS, spec=frontier_spec
+        )
+        unconstrained_df = (
+            compute_efficient_frontier(stats, risk_free_rate, 0.0, 1.0, n_points=FRONTIER_POINTS, spec=None)
+            if frontier_spec is not None
+            else None
+        )
+        mc_df = run_monte_carlo(
+            stats, risk_free_rate, min_weight, eff_max_weight, n_portfolios=DEFAULT_MC_PORTFOLIOS, spec=frontier_spec
+        )
+
+        show_full_tail = False
+        if effective_spec.max_volatility is not None and frontier_spec is not None:
+            show_full_tail = st.toggle("Show full unconstrained tail", value=False)
+
+        frontier_fig = plot_efficient_frontier(
+            mc_df=mc_df,
+            frontier_df=frontier_df,
+            tangency=tangency,
+            gmv=gmv,
+            equal_weight=equal_weight,
+            risk_free_rate=risk_free_rate,
+            selected_portfolio=ref_port,
+            unconstrained_frontier_df=unconstrained_df,
+            max_volatility_cap=effective_spec.max_volatility if frontier_spec is not None else None,
+            show_full_unconstrained_tail=show_full_tail,
+            active_solver_result=primary_result,
+        )
+        st.plotly_chart(frontier_fig, theme="streamlit", width="stretch")
+
+        c_l, c_r = st.columns(2)
+        with c_l:
+            st.plotly_chart(
+                plot_ips_weights(
+                    weights=primary_weights_series,
+                    min_weight=min_weight,
+                    max_weight=eff_max_weight,
+                    title=f"Optimal Weights ({primary_result.display_name})",
+                ),
+                theme="streamlit",
+                width="stretch",
+            )
+        with c_r:
+            st.plotly_chart(plot_correlation_heatmap(stats.corr_matrix), theme="streamlit", width="stretch")
+
+        summary_ports = [tangency, gmv, equal_weight]
+        if ref_port.name == "Target Return":
+            summary_ports.insert(0, ref_port)
+        st.dataframe(_build_portfolio_summary_table(summary_ports), width="stretch", hide_index=True)
 
     # === TAB 5: BACKTEST VS. SPY, REGIMES & SENSITIVITY (PRESERVED) ===
     with t_backtest:

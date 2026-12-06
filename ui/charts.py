@@ -1668,6 +1668,15 @@ def plot_solver_horse_race_scatter(
         "reverse_mvo": SLATE,
     }
 
+    short_labels = {
+        "bl_mvo": "BL MVO",
+        "classic_mvo": "Classic MVO",
+        "gmv": "GMV",
+        "risk_parity": "Risk Parity",
+        "hrp": "HRP",
+        "reverse_mvo": "Reverse MVO",
+    }
+
     for r in methods:
         is_primary = r.method == horse_race.primary_method
         fig.add_trace(
@@ -1676,7 +1685,7 @@ def plot_solver_horse_race_scatter(
                 y=[r.expected_return],
                 mode="markers+text",
                 name=r.display_name + (" ★" if is_primary else ""),
-                text=[r.method.value.upper()],
+                text=[short_labels.get(r.method.value, r.display_name)],
                 textposition=pos_map.get(r.method.value, "top center"),
                 textfont=dict(size=11),
                 marker=dict(

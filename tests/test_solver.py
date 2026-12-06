@@ -9,6 +9,8 @@ import pandas as pd
 import pytest
 
 from core.engine.contracts import ConstraintSpec
+from core.ips.compiler import compile_ips_to_constraints
+from core.ips.presets import PERSONA_PRESETS
 from core.signals.contracts import (
     CreditIssuerSignal,
     CreditSpreadPoint,
@@ -17,11 +19,13 @@ from core.signals.contracts import (
     MacroRegionSignal,
     SignalBusSnapshot,
 )
+from core.signals.funnel import evaluate_universe_funnel
 from core.solver.contracts import OptimizationRequest, SolverMethod
 from core.solver.runner import (
     build_asset_metadata_from_snapshot,
     build_friction_trade_sheet,
     run_solver_horse_race,
+    select_mandate_solver_universe,
     solve_portfolio,
 )
 from core.solver.views import (
@@ -303,3 +307,183 @@ def test_friction_trade_sheet_respects_no_trade_buffer() -> None:
     assert by_t.loc["GLD", "Action"] == "BUY"
     assert by_t.loc["SHV", "Action"] == "SELL"
     assert by_t.loc["GLD", "Trade Notional ($)"] == pytest.approx(50_000.0)
+
+
+def test_select_mandate_solver_universe_preserves_defensive_and_satellites_for_all_seven_personas() -> None:
+    """Regression test ensuring alphabetical slicing never drops defensive ETFs or satellites."""
+    rng = np.random.default_rng(101)
+    # Build a full 28-ETF + 14-equity synthetic bus mimicking live alphabetical ordering (18 Equity ETFs first).
+    eq_etf_specs = [
+        ("ACWI", "G20"), ("EWC", "CAN"), ("EWG", "DEU"), ("EWJ", "JPN"), ("EWQ", "FRA"),
+        ("EWU", "GBR"), ("EWY", "KOR"), ("EWZ", "BRA"), ("EZU", "G4E"), ("INDA", "IND"),
+        ("MCHI", "CHN"), ("QQQ", "USA"), ("SPY", "USA"), ("VEA", "DEV_EX_US"),
+        ("VT", "GLOBAL_SYNC"), ("VTI", "USA"), ("VWO", "EM"), ("VXUS", "GLOBAL_EX_US"),
+    ]
+    def_etf_specs = [
+        ("HYG", "Fixed Income", "USA", "High Yield Credit"),
+        ("IEF", "Fixed Income", "USA", "Intermediate Rates"),
+        ("LQD", "Fixed Income", "USA", "Investment Grade Credit"),
+        ("SHV", "Fixed Income", "USA", "Cash & Liquidity"),
+        ("SHY", "Fixed Income", "USA", "Short Duration Rates"),
+        ("TIP", "Fixed Income", "USA", "Inflation Protection"),
+        ("TLT", "Fixed Income", "USA", "Long Duration Rates"),
+        ("GLD", "Real Assets", "GLOBAL_SYNC", "Monetary Hedge"),
+        ("PDBC", "Real Assets", "GLOBAL_SYNC", "Inflation Hedge"),
+        ("VNQ", "Real Assets", "USA", "Listed Real Estate"),
+    ]
+    etfs = [
+        EtfSignal(as_of_date=date(2026, 12, 4), ticker=t, name=t, asset_class="Equity", region_code=rc, sleeve="Core Equity", dq_passed=True)
+        for t, rc in eq_etf_specs
+    ] + [
+        EtfSignal(as_of_date=date(2026, 12, 4), ticker=t, name=t, asset_class=ac, region_code=rc, sleeve=sl, dq_passed=True)
+        for t, ac, rc, sl in def_etf_specs
+    ]
+
+    sat_specs = [
+        (f"US_S{i}", "US", 2.8 - i * 0.15) for i in range(10)
+    ] + [
+        (f"IN_S{i}.NS", "IN", 2.5 - i * 0.2) for i in range(4)
+    ]
+    equities = [
+        EquityFactorSignal(
+            as_of_date=date(2026, 11, 30),
+            security_id=f"{mkt}:{t}",
+            ticker=t,
+            company_name=t,
+            market=mkt,
+            canonical_sector="Technology",
+            composite_alpha_z=alpha,
+            factor_coverage_pct=0.95,
+            dq_passed=True,
+        )
+        for t, mkt, alpha in sat_specs
+    ]
+    credits = [
+        CreditIssuerSignal(
+            as_of_date=date(2026, 11, 30),
+            security_id=f"{mkt}:{t}",
+            ticker=t,
+            company_name=t,
+            market=mkt,
+            distress_tier="LOW",
+            pd_12m=0.001,
+            credit_risk_z=-0.4,
+            dq_passed=True,
+        )
+        for t, mkt, _ in sat_specs
+    ]
+    macro_regions = [
+        MacroRegionSignal(
+            as_of_date=date(2026, 10, 1),
+            region_code=rc,
+            region_name=rc,
+            cycle_level=-0.3 if rc in {"G20", "JPN"} else 0.3,
+            cycle_velocity=-0.2 if rc in {"G20", "JPN"} else 0.15,
+            phase_angle_deg=90.0,
+            amplitude=0.8,
+            phase_label="Accelerating Contraction" if rc == "G20" else "Mid Expansion",
+            rec_prob_12m=0.40 if rc == "G20" else 0.14,
+        )
+        for rc in ("USA", "IND", "G20", "G4E", "JPN", "DEU", "GLOBAL_SYNC")
+    ]
+    snap = SignalBusSnapshot(
+        macro_regions=macro_regions,
+        etfs=etfs,
+        equities=equities,
+        credit_issuers=credits,
+        credit_spreads=[
+            CreditSpreadPoint(
+                trade_date=date(2026, 12, 3),
+                hy_oas_bps=355.0,
+                ig_oas_bps=110.0,
+                hy_oas_z_3y=1.25,
+                spread_regime="WIDENING",
+            )
+        ],
+        source_mode="LIVE",
+    )
+
+    # Synthetic multi-asset daily returns with realistic vol structure (Cash ~1%, Bonds ~6%, Equities ~18%)
+    all_tkrs = [e.ticker for e in etfs] + [q.ticker for q in equities]
+    dates = pd.bdate_range("2023-01-03", periods=500)
+    etf_map = {e.ticker: e for e in etfs}
+    cols_data: dict[str, np.ndarray] = {}
+    mkt_factor = rng.normal(0.0004, 0.009, size=len(dates))
+    rate_factor = rng.normal(0.00015, 0.0035, size=len(dates))
+    for t in all_tkrs:
+        e = etf_map.get(t)
+        if e is not None and e.ips_asset_class == "Cash":
+            cols_data[t] = rng.normal(0.00018, 0.0004, size=len(dates))
+        elif e is not None and e.ips_asset_class == "Sovereign Bonds":
+            cols_data[t] = rate_factor + rng.normal(0.0, 0.002, size=len(dates))
+        elif e is not None and e.ips_asset_class == "Credit":
+            cols_data[t] = 0.35 * mkt_factor + 0.5 * rate_factor + rng.normal(0.0, 0.0025, size=len(dates))
+        elif e is not None and e.ips_asset_class == "Real Assets":
+            cols_data[t] = 0.25 * mkt_factor + rng.normal(0.0002, 0.007, size=len(dates))
+        else:
+            cols_data[t] = 0.9 * mkt_factor + rng.normal(0.0001, 0.008, size=len(dates))
+    returns_df = pd.DataFrame(cols_data, index=dates)
+
+    # Test all 7 canonical personas + a legacy Maya Chen with all 4 markets enabled (38 funnel assets).
+    cases = [(p.name, p.profile) for p in PERSONA_PRESETS]
+    maya_legacy = PERSONA_PRESETS[0].profile.model_copy(
+        update={"eligible_markets": ["US", "India", "Dev Ex-US", "EM"]}
+    )
+    cases.append(("Maya Chen (Legacy 38-Asset)", maya_legacy))
+
+    for label, prof in cases:
+        spec, _ = compile_ips_to_constraints(prof)
+        funnel = evaluate_universe_funnel(
+            snapshot=snap,
+            eligible_asset_classes=prof.eligible_asset_classes,
+            eligible_markets=prof.eligible_markets,
+            min_factor_coverage_pct=prof.min_factor_coverage_pct,
+            credit_veto_tier=prof.credit_veto_tier,
+            excluded_tickers=prof.excluded_tickers,
+            max_satellite_holdings=prof.max_satellite_holdings,
+            satellite_sleeve_cap_pct=prof.satellite_sleeve_cap_pct,
+        )
+        selected = select_mandate_solver_universe(funnel, max_assets=24)
+        assert len(selected) <= 24
+
+        # 1. Every surviving defensive/bond/credit/cash/real-asset ETF MUST be preserved
+        expected_non_eq = {e.ticker for e in funnel.core_etfs if e.ips_asset_class != "Equities"}
+        assert expected_non_eq <= set(selected), f"{label} dropped defensive ETFs: {expected_non_eq - set(selected)}"
+
+        # 2. Satellites must be present whenever funnel selected satellites
+        if funnel.selected_satellites:
+            sat_set = {q.ticker for q in funnel.selected_satellites}
+            assert len(sat_set & set(selected)) >= min(len(sat_set), 6), f"{label} dropped satellites"
+
+        # 3. BL-MVO must satisfy liquidity floor & SOCP vol ceiling cleanly with zero RELAXED_TO_GMV
+        meta = build_asset_metadata_from_snapshot(selected, snap)
+        spec_run = spec.model_copy(update={"tickers": selected})
+        prior_w = build_policy_prior_weights(selected, meta, spec_run)
+        req = OptimizationRequest(
+            tickers=selected,
+            asset_metadata=meta,
+            returns_df=returns_df[selected],
+            risk_free_rate=spec_run.risk_free_rate,
+            spec=spec_run,
+            method=SolverMethod.BL_MVO,
+            signal_snapshot=snap,
+            current_weights=prior_w,
+            policy_prior_weights=prior_w,
+        )
+        res = solve_portfolio(req)
+        assert res.solver_status != "RELAXED_TO_GMV", f"{label} relaxed to GMV unexpectedly"
+        if spec_run.max_volatility is not None:
+            assert res.annualized_vol <= spec_run.max_volatility + 1e-4, f"{label} exceeded vol cap"
+        if spec_run.min_liquidity_pct > 0:
+            liq_w = sum(res.weights[t] for t in selected if meta[t]["is_liquid"])
+            assert liq_w >= spec_run.min_liquidity_pct - 1e-3, f"{label} missed liquidity floor"
+
+        # 4. Applicable Signal Bus spokes fire live
+        if prof.taa_tilt_budget_pct > 0 and res.bl_diagnostics is not None:
+            spokes = {v.source_spoke for v in res.bl_diagnostics.views}
+            if "HYG" in selected:
+                assert "CREDIT" in spokes, f"{label} missing CREDIT spoke view"
+            if funnel.selected_satellites:
+                assert "EQUITY" in spokes, f"{label} missing EQUITY spoke views"
+            if any(e.ips_asset_class == "Equities" for e in funnel.core_etfs):
+                assert "MACRO" in spokes, f"{label} missing MACRO spoke views"

@@ -38,7 +38,11 @@ from core.solver.contracts import (
     OptimizationRequest,
     SolverMethod,
 )
-from core.solver.runner import build_asset_metadata_from_snapshot, solve_portfolio
+from core.solver.runner import (
+    build_asset_metadata_from_snapshot,
+    select_mandate_solver_universe,
+    solve_portfolio,
+)
 from db.repository import (
     create_client,
     create_ips_version,
@@ -435,6 +439,8 @@ def render_ips_workbench() -> None:
     )
     glidepath_df = compute_risk_glidepath(live_profile)
 
+    balanced_universe = select_mandate_solver_universe(funnel, max_assets=24)
+
     # Sync cross-page mandate context for Stage 2 & Stage 3
     set_active_mandate_context(
         client_id=selected_client_id,
@@ -443,7 +449,7 @@ def render_ips_workbench() -> None:
         ips_version_id=active_version.id if active_version is not None else None,
         version_num=version_num,
         profile=live_profile,
-        active_tickers=funnel.active_tickers,
+        active_tickers=balanced_universe,
         customized=is_customized,
     )
 
@@ -795,10 +801,10 @@ def render_ips_workbench() -> None:
             if save_clicked and db_available and client is not None:
                 try:
                     profile_to_save = _build_live_profile_from_state()
-                    # Sync eligible ticker list from live funnel when available (>=2 assets)
-                    if len(funnel.active_tickers) >= 2:
+                    # Sync balanced multi-asset universe from live funnel when available (>=2 assets)
+                    if len(balanced_universe) >= 2:
                         profile_to_save = profile_to_save.model_copy(
-                            update={"investment_universe": funnel.active_tickers[:20]}
+                            update={"investment_universe": balanced_universe}
                         )
                     new_spec, new_conflicts = compile_ips_to_constraints(profile_to_save)
                     solved_weights, solve_msg = _solve_saa_weights(profile_to_save, new_spec, snapshot=snapshot)

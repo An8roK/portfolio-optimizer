@@ -8,6 +8,7 @@ import pandas as pd
 
 from core.engine.contracts import DEFAULT_LIQUID_TICKERS
 from core.signals.contracts import SignalBusSnapshot
+from core.signals.funnel import UniverseFunnelResult
 from core.solver.contracts import (
     HorseRaceResult,
     OptimizationRequest,
@@ -15,6 +16,98 @@ from core.solver.contracts import (
     SolverResult,
 )
 from core.solver.methods import SOLVER_REGISTRY
+
+# Broad regional anchor priority order for Core Equity ETFs so sleeves never slice alphabetically.
+_CORE_EQUITY_ANCHOR_PRIORITY: tuple[str, ...] = (
+    "VTI",
+    "SPY",
+    "QQQ",
+    "VXUS",
+    "VEA",
+    "VWO",
+    "ACWI",
+    "VT",
+    "INDA",
+    "EWJ",
+    "EZU",
+    "EWG",
+    "EWU",
+    "MCHI",
+    "EWZ",
+    "EWC",
+    "EWY",
+    "EWQ",
+)
+
+
+def select_mandate_solver_universe(
+    funnel_result: UniverseFunnelResult,
+    max_assets: int = 24,
+) -> list[str]:
+    """Deterministically build a balanced multi-asset solver basket from a UniverseFunnelResult.
+
+    Guarantees:
+    1. 100% of surviving Fixed Income, Sovereign Bond, Credit, Cash, and Real Asset ETFs are preserved.
+    2. Surviving Selected Satellite equities are preserved (up to sleeve room) so EQUITY views fire.
+    3. Remaining Core Equity slots are filled by broad regional anchor priority rather than A-Z slicing.
+    """
+    non_equity_etfs = [
+        e for e in funnel_result.core_etfs if e.ips_asset_class != "Equities"
+    ]
+    equity_etfs = [
+        e for e in funnel_result.core_etfs if e.ips_asset_class == "Equities"
+    ]
+    satellites = list(funnel_result.selected_satellites)
+
+    priority_rank = {tkr: idx for idx, tkr in enumerate(_CORE_EQUITY_ANCHOR_PRIORITY)}
+    ordered_eq_etfs = sorted(
+        equity_etfs,
+        key=lambda e: (priority_rank.get(e.ticker, 999), e.ticker),
+    )
+    # Keep deterministic non-equity ordering: Cash -> Sovereign Bonds -> Credit -> Real Assets.
+    ac_order = {"Cash": 0, "Sovereign Bonds": 1, "Credit": 2, "Real Assets": 3}
+    ordered_non_eq = sorted(
+        non_equity_etfs,
+        key=lambda e: (ac_order.get(e.ips_asset_class, 9), e.ticker),
+    )
+
+    cap = max(int(max_assets), len(ordered_non_eq))
+    total_available = len(ordered_non_eq) + len(ordered_eq_etfs) + len(satellites)
+    if total_available <= cap:
+        return list(
+            dict.fromkeys(
+                [e.ticker for e in ordered_eq_etfs]
+                + [e.ticker for e in ordered_non_eq]
+                + [q.ticker for q in satellites]
+            )
+        )
+
+    # 1. Always preserve 100% of surviving defensive/bond/credit/cash/real-asset ETFs.
+    selected_non_eq = [e.ticker for e in ordered_non_eq]
+    remaining = max(cap - len(selected_non_eq), 0)
+
+    # 2. Reserve balanced slots for Core Equity anchors and top Selected Satellites.
+    target_core_eq = min(len(ordered_eq_etfs), 8) if satellites else min(len(ordered_eq_etfs), remaining)
+    target_sat = min(len(satellites), max(0, remaining - target_core_eq))
+    # Ensure satellites get up to 6-8 slots whenever eligible and room exists.
+    if satellites and target_sat < min(len(satellites), 6):
+        target_sat = min(len(satellites), 6, remaining)
+        target_core_eq = min(len(ordered_eq_etfs), max(0, remaining - target_sat))
+
+    selected_eq = [e.ticker for e in ordered_eq_etfs[:target_core_eq]]
+    selected_sat = [q.ticker for q in satellites[:target_sat]]
+
+    # 3. Backfill any spare capacity up to max_assets (Core Equity anchors first, then extra satellites).
+    used = len(selected_non_eq) + len(selected_eq) + len(selected_sat)
+    if used < cap:
+        extra_eq = [e.ticker for e in ordered_eq_etfs[target_core_eq : target_core_eq + (cap - used)]]
+        selected_eq.extend(extra_eq)
+        used = len(selected_non_eq) + len(selected_eq) + len(selected_sat)
+    if used < cap:
+        extra_sat = [q.ticker for q in satellites[target_sat : target_sat + (cap - used)]]
+        selected_sat.extend(extra_sat)
+
+    return list(dict.fromkeys([*selected_eq, *selected_non_eq, *selected_sat]))
 
 
 def build_asset_metadata_from_snapshot(
