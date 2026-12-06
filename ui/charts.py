@@ -10,6 +10,7 @@ from core.engine.contracts import PortfolioResult, SensitivityResult
 from core.ips.goals import GoalSimulationResult
 from core.ips.intake import RRTTLLUProfile
 from core.ips.rebalancer import RebalancePlan
+from core.ledger.contracts import ShadowNavMetrics
 from core.signals.contracts import (
     CreditIssuerSignal,
     CreditSpreadPoint,
@@ -1742,6 +1743,197 @@ def plot_solver_horse_race_scatter(
             orientation="h",
             yanchor="top",
             y=-0.28,
+            xanchor="left",
+            x=0.0,
+            bgcolor="rgba(0,0,0,0)",
+            font=dict(size=11),
+        ),
+    )
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Stage 4 Decision Ledger & 3-Curve Shadow NAV Charts
+# ---------------------------------------------------------------------------
+
+
+def plot_shadow_nav_curves(
+    nav_df: pd.DataFrame,
+    decision_checkpoints: list[tuple[str, bool]] | None = None,
+) -> go.Figure:
+    """3-Curve Mark-to-Market Shadow NAV (Policy SAA, Pure System, Discretionary) + SPY Benchmark."""
+    fig = go.Figure()
+    if nav_df is None or nav_df.empty:
+        return _apply_base_layout(fig, title="3-Curve Shadow NAV Replay — No History Recorded", height=440)
+
+    x = pd.to_datetime(nav_df["nav_date"])
+
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=nav_df["policy_saa_nav"],
+            mode="lines",
+            name="Policy SAA (Baseline)",
+            line=dict(color=SLATE, width=2.2, dash="dash"),
+            hovertemplate="Policy SAA: %{y:.2f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=nav_df["pure_system_nav"],
+            mode="lines",
+            name="Pure System (Signal Bus Optimal)",
+            line=dict(color=PRIMARY, width=2.6),
+            hovertemplate="Pure System: %{y:.2f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=nav_df["discretionary_nav"],
+            mode="lines",
+            name="Discretionary / Approved (Actual)",
+            line=dict(color=EMERALD, width=3.1),
+            hovertemplate="Discretionary: %{y:.2f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=nav_df["benchmark_spy_nav"],
+            mode="lines",
+            name="SPY Benchmark",
+            line=dict(color=AMBER, width=1.6, dash="dot"),
+            opacity=0.72,
+            hovertemplate="SPY: %{y:.2f}<extra></extra>",
+        )
+    )
+
+    # Annotate chronological rebalance checkpoints (highlighting human overrides cleanly).
+    if decision_checkpoints:
+        for dt_str, is_override in decision_checkpoints:
+            fig.add_vline(
+                x=pd.Timestamp(dt_str),
+                line_width=1.3 if is_override else 1.0,
+                line_dash="dashdot" if is_override else "dot",
+                line_color=CRIMSON if is_override else "rgba(148, 163, 184, 0.45)",
+                opacity=0.80,
+            )
+
+    _apply_base_layout(
+        fig,
+        title="3-Curve Mark-to-Market Shadow NAV Replay (Indexed to 100 · Vertical Lines = Decision Checkpoints)",
+        height=450,
+        xaxis_title=None,
+        yaxis_title="Indexed Shadow NAV (Start = 100)",
+    )
+    fig.update_layout(
+        hovermode="x unified",
+        title=dict(y=0.97, yanchor="top"),
+        margin=dict(l=62, r=30, t=64, b=86),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.18,
+            xanchor="left",
+            x=0.0,
+            bgcolor="rgba(0,0,0,0)",
+            font=dict(size=11),
+        ),
+    )
+    return fig
+
+
+def plot_alpha_attribution_waterfall(metrics: ShadowNavMetrics) -> go.Figure:
+    """Decompose Total Active Alpha (bps) into System Signal Alpha + Human Override Alpha."""
+    sys_bps = float(metrics.system_signal_alpha_bps)
+    hum_bps = float(metrics.human_override_alpha_bps)
+    tot_bps = float(metrics.total_active_alpha_bps)
+
+    fig = go.Figure(
+        go.Waterfall(
+            orientation="v",
+            measure=["relative", "relative", "total"],
+            x=["System Signal Alpha<br>(Pure System − Policy)", "Human Override Alpha<br>(Approved − Pure System)", "Total Active Alpha<br>(Approved − Policy)"],
+            y=[sys_bps, hum_bps, tot_bps],
+            text=[f"{sys_bps:+.0f} bps", f"{hum_bps:+.0f} bps", f"{tot_bps:+.0f} bps"],
+            textposition="outside",
+            textfont=dict(size=12),
+            connector=dict(line=dict(color=AXIS_LINE_COLOR, width=1.4, dash="dot")),
+            increasing=dict(marker=dict(color=EMERALD)),
+            decreasing=dict(marker=dict(color=CRIMSON)),
+            totals=dict(marker=dict(color=PRIMARY)),
+            hovertemplate="<b>%{x}</b><br>Contribution: <b>%{y:+.1f} bps</b><extra></extra>",
+        )
+    )
+
+    _apply_base_layout(
+        fig,
+        title="Active Alpha Decomposition (System Signal vs. Human Override)",
+        height=410,
+        xaxis_title=None,
+        yaxis_title="Cumulative Active Alpha (bps)",
+    )
+    endpoints = [0.0, sys_bps, sys_bps + hum_bps, tot_bps]
+    lo_y = min(endpoints)
+    hi_y = max(endpoints)
+    span = max(hi_y - lo_y, 60.0)
+    pad = span * 0.26
+    fig.update_yaxes(range=[lo_y - pad, hi_y + pad])
+    fig.add_hline(y=0.0, line_width=1.2, line_color=AXIS_LINE_COLOR)
+    fig.update_layout(showlegend=False, margin=dict(l=62, r=28, t=66, b=82))
+    return fig
+
+
+def plot_shadow_drawdowns(nav_df: pd.DataFrame) -> go.Figure:
+    """Underwater drawdown comparison across Policy SAA, Pure System, Discretionary, and SPY."""
+    fig = go.Figure()
+    if nav_df is None or nav_df.empty:
+        return _apply_base_layout(fig, title="Shadow NAV Underwater Drawdowns", height=350)
+
+    x = pd.to_datetime(nav_df["nav_date"])
+
+    def _dd(col: str) -> np.ndarray:
+        vals = nav_df[col].to_numpy(dtype=float)
+        peaks = np.maximum.accumulate(vals)
+        return vals / np.maximum(peaks, 1e-12) - 1.0
+
+    for col, label, color, dash, fill in (
+        ("policy_saa_nav", "Policy SAA", SLATE, "dash", None),
+        ("pure_system_nav", "Pure System", PRIMARY, "solid", None),
+        ("discretionary_nav", "Discretionary / Approved", EMERALD, "solid", "tozeroy"),
+        ("benchmark_spy_nav", "SPY Benchmark", AMBER, "dot", None),
+    ):
+        fig.add_trace(
+            go.Scatter(
+                x=x,
+                y=_dd(col),
+                mode="lines",
+                name=label,
+                line=dict(color=color, width=2.2 if col == "discretionary_nav" else 1.7, dash=dash),
+                fill=fill,
+                fillcolor="rgba(34, 197, 94, 0.10)" if fill else None,
+                hovertemplate="%{y:.2%}<extra>" + label + "</extra>",
+            )
+        )
+
+    _apply_base_layout(
+        fig,
+        title="Underwater Drawdown Comparison (Peak-to-Trough Risk Audit)",
+        height=360,
+        xaxis_title=None,
+        yaxis_title="Drawdown from Peak",
+    )
+    fig.update_yaxes(tickformat=".1%", zeroline=True, zerolinecolor=AXIS_LINE_COLOR)
+    fig.update_layout(
+        hovermode="x unified",
+        title=dict(y=0.97, yanchor="top"),
+        margin=dict(l=62, r=28, t=62, b=76),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.20,
             xanchor="left",
             x=0.0,
             bgcolor="rgba(0,0,0,0)",

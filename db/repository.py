@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Any
+from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from core.engine.contracts import ConstraintSpec
@@ -13,9 +15,12 @@ from core.ips.intake import ConflictFlag, RRTTLLUProfile
 from core.ips.rebalancer import RebalancePlan, compute_clamped_corridor
 from db.models import (
     Client,
+    DecisionRecord,
     IPSVersion,
+    PaperTrade,
     PortfolioSnapshot,
     RebalanceEvent,
+    ShadowNavPoint,
     TargetAllocation,
 )
 
@@ -219,5 +224,141 @@ def list_rebalance_events(session: Session, client_id: int, limit: int = 10) -> 
         .where(RebalanceEvent.client_id == client_id)
         .order_by(RebalanceEvent.created_at.desc())
         .limit(limit)
+    )
+    return list(session.scalars(stmt).all())
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Decision Journal, Paper Trades & 3-Curve Shadow NAV Repository
+# ---------------------------------------------------------------------------
+
+
+def create_decision_with_trades(
+    session: Session,
+    *,
+    client_id: int,
+    ips_version_id: int,
+    decision_date: date,
+    solver_method: str,
+    signal_as_of_date: date | None,
+    signal_snapshot_json: dict[str, Any],
+    policy_saa_weights: dict[str, float],
+    system_optimal_weights: dict[str, float],
+    approved_weights: dict[str, float],
+    override_flag: bool,
+    override_l1_delta: float,
+    override_thesis: str,
+    est_friction_bps: float,
+    portfolio_value_usd: float,
+    trades: list[dict[str, Any]],
+    decision_id: str | None = None,
+) -> DecisionRecord:
+    """Atomically insert an immutable DecisionRecord together with its PaperTrade fills."""
+    rec_id = decision_id or str(uuid4())
+    record = DecisionRecord(
+        id=rec_id,
+        client_id=client_id,
+        ips_version_id=ips_version_id,
+        decision_date=decision_date,
+        solver_method=solver_method,
+        signal_as_of_date=signal_as_of_date,
+        signal_snapshot_json=signal_snapshot_json,
+        policy_saa_weights_json={k: round(float(v), 6) for k, v in policy_saa_weights.items()},
+        system_optimal_weights_json={k: round(float(v), 6) for k, v in system_optimal_weights.items()},
+        approved_weights_json={k: round(float(v), 6) for k, v in approved_weights.items()},
+        override_flag=bool(override_flag),
+        override_l1_delta=round(float(override_l1_delta), 6),
+        override_thesis=str(override_thesis or "").strip(),
+        est_friction_bps=round(float(est_friction_bps), 4),
+        portfolio_value_usd=round(float(portfolio_value_usd), 2),
+    )
+    session.add(record)
+    session.flush()
+
+    for tr in trades:
+        pt = PaperTrade(
+            decision_id=rec_id,
+            client_id=client_id,
+            trade_date=tr.get("trade_date", decision_date),
+            ticker=str(tr["ticker"]).strip().upper(),
+            action=str(tr["action"]).strip().upper(),
+            prior_weight=round(float(tr.get("prior_weight", 0.0)), 6),
+            target_weight=round(float(tr.get("target_weight", 0.0)), 6),
+            delta_weight=round(float(tr.get("delta_weight", 0.0)), 6),
+            notional_usd=round(max(float(tr.get("notional_usd", 0.0)), 0.0), 2),
+            exec_price=float(tr["exec_price"]) if tr.get("exec_price") is not None else None,
+            est_slippage_bps=round(max(float(tr.get("est_slippage_bps", 0.0)), 0.0), 4),
+        )
+        session.add(pt)
+
+    session.flush()
+    return record
+
+
+def list_decisions_for_client(session: Session, client_id: int) -> list[DecisionRecord]:
+    """Return all committed DecisionRecords for a client ordered newest first."""
+    stmt = (
+        select(DecisionRecord)
+        .where(DecisionRecord.client_id == client_id)
+        .options(selectinload(DecisionRecord.paper_trades))
+        .order_by(DecisionRecord.decision_date.desc(), DecisionRecord.created_at.desc())
+    )
+    return list(session.scalars(stmt).all())
+
+
+def get_decision_by_id(session: Session, decision_id: str) -> DecisionRecord | None:
+    """Fetch a single DecisionRecord with eager-loaded paper trades."""
+    stmt = (
+        select(DecisionRecord)
+        .where(DecisionRecord.id == decision_id)
+        .options(selectinload(DecisionRecord.paper_trades))
+    )
+    return session.scalar(stmt)
+
+
+def list_paper_trades_for_client(
+    session: Session,
+    client_id: int,
+    decision_id: str | None = None,
+) -> list[PaperTrade]:
+    """Return PaperTrade fills for a client, optionally filtered to a single DecisionRecord."""
+    stmt = select(PaperTrade).where(PaperTrade.client_id == client_id)
+    if decision_id is not None:
+        stmt = stmt.where(PaperTrade.decision_id == decision_id)
+    stmt = stmt.order_by(PaperTrade.trade_date.desc(), PaperTrade.notional_usd.desc(), PaperTrade.ticker.asc())
+    return list(session.scalars(stmt).all())
+
+
+def upsert_shadow_nav_series(
+    session: Session,
+    client_id: int,
+    points: list[dict[str, Any]],
+) -> int:
+    """Replace the client's mark-to-market Shadow NAV curve atomically inside the active transaction."""
+    session.execute(delete(ShadowNavPoint).where(ShadowNavPoint.client_id == client_id))
+    session.flush()
+    for pt in points:
+        row = ShadowNavPoint(
+            client_id=client_id,
+            nav_date=pt["nav_date"],
+            policy_saa_nav=float(pt["policy_saa_nav"]),
+            pure_system_nav=float(pt["pure_system_nav"]),
+            discretionary_nav=float(pt["discretionary_nav"]),
+            benchmark_spy_nav=float(pt["benchmark_spy_nav"]),
+            active_decision_id=pt.get("active_decision_id"),
+            cum_system_friction_bps=float(pt.get("cum_system_friction_bps", 0.0)),
+            cum_discretionary_friction_bps=float(pt.get("cum_discretionary_friction_bps", 0.0)),
+        )
+        session.add(row)
+    session.flush()
+    return len(points)
+
+
+def get_shadow_nav_series(session: Session, client_id: int) -> list[ShadowNavPoint]:
+    """Return chronological 3-curve Shadow NAV points for a client."""
+    stmt = (
+        select(ShadowNavPoint)
+        .where(ShadowNavPoint.client_id == client_id)
+        .order_by(ShadowNavPoint.nav_date.asc())
     )
     return list(session.scalars(stmt).all())

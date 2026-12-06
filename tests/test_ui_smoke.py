@@ -16,25 +16,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _synthetic_market_data():
     rng = np.random.default_rng(17)
-    dates = pd.bdate_range("2022-01-03", periods=600)
-    tickers = ["AAPL", "MSFT", "NVDA", "TLT", "GLD", "VTI", "SPY", "IEF", "SHV"]
-    rets = rng.normal(0.0004, 0.012, size=(len(dates), len(tickers)))
+    dates = pd.bdate_range("2024-01-02", periods=600)
+    tickers = ["AAPL", "MSFT", "NVDA", "TLT", "GLD", "VTI", "SPY", "IEF", "SHV", "QQQ", "VXUS", "VEA", "INDA", "EWG", "TIP", "HYG"]
+    rets = rng.normal(0.0004, 0.011, size=(len(dates), len(tickers)))
     prices = pd.DataFrame(100.0 * np.cumprod(1.0 + rets, axis=0), index=dates, columns=tickers)
     return prices
 
 
-def test_all_three_pages_render_without_exceptions(monkeypatch) -> None:
+def test_all_four_pages_render_without_exceptions(monkeypatch) -> None:
     snap = _build_synthetic_snapshot()
     prices = _synthetic_market_data()
 
     def _fake_load_snapshot():
         return snap
 
-    def _fake_load_market_with_sources(tickers: tuple[str, ...], lookback_years: int):
+    def _fake_fetch_price_history(tickers: tuple[str, ...], max_years: int = 10) -> pd.DataFrame:
         cols = list(dict.fromkeys([*tickers, "SPY"]))
         df = pd.DataFrame(index=prices.index)
         for i, col in enumerate(cols):
             df[col] = prices[col] if col in prices.columns else prices["VTI"] * (1.0 + 0.01 * i)
+        return df
+
+    def _fake_load_market_with_sources(tickers: tuple[str, ...], lookback_years: int):
+        df = _fake_fetch_price_history(tickers, max_years=10)
         bundle = slice_price_bundle(df, tickers, lookback_years)
         sources = {t: "bigquery" if t in {"VTI", "TLT", "GLD", "SPY"} else "yfinance" for t in tickers}
         return bundle, df, sources
@@ -44,6 +48,7 @@ def test_all_three_pages_render_without_exceptions(monkeypatch) -> None:
         return bundle, df
 
     monkeypatch.setattr("ui.cache.load_signal_bus_snapshot", _fake_load_snapshot)
+    monkeypatch.setattr("ui.cache.fetch_price_history", _fake_fetch_price_history)
     monkeypatch.setattr("ui.cache.load_market_data", _fake_load_market)
     monkeypatch.setattr("ui.cache.load_market_data_with_sources", _fake_load_market_with_sources)
 
@@ -75,3 +80,8 @@ def test_all_three_pages_render_without_exceptions(monkeypatch) -> None:
     at_opt_mandate.session_state["stage3_operating_mode"] = "Mandate Mode"
     at_opt_mandate.run()
     assert not at_opt_mandate.exception, f"Quant Optimizer (Mandate) raised exception: {at_opt_mandate.exception}"
+
+    # 5. Stage 4: Decision Ledger & 3-Curve Shadow NAV
+    at_ledger = AppTest.from_file(str(ROOT / "pages" / "decision_ledger.py"), default_timeout=25)
+    at_ledger.run()
+    assert not at_ledger.exception, f"Decision Ledger raised exception: {at_ledger.exception}"
