@@ -38,7 +38,7 @@ def _synthetic_prices(seed: int = 11, n_days: int = 900) -> pd.DataFrame:
 
 def test_core_engine_has_zero_streamlit_imports() -> None:
     core_root = Path(__file__).resolve().parents[1] / "core"
-    for subdir in ("engine", "signals", "ips", "solver"):
+    for subdir in ("engine", "signals", "ips", "solver", "ledger"):
         pkg_dir = core_root / subdir
         assert pkg_dir.is_dir(), f"Expected core/{subdir} directory to exist"
         for py_file in pkg_dir.glob("*.py"):

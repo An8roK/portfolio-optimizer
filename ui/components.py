@@ -14,7 +14,7 @@ STAGES: tuple[tuple[int, str, str], ...] = (
     (1, "1. Investor Policy & Funnel", "Active IPS"),
     (2, "2. 4-Spoke Signal Bus", "Glass-Box Data"),
     (3, "3. Tactical Optimization", "Quant Solver"),
-    (4, "4. Decision Ledger & Replay", "Phase 3"),
+    (4, "4. Decision Ledger & Replay", "Live Ledger"),
 )
 
 _CTX_KEY = "hub_active_mandate_ctx"
@@ -68,7 +68,6 @@ def render_process_ribbon(
     for idx, label, subtitle in STAGES:
         is_active = idx == active_stage
         is_done = idx < active_stage
-        is_future = idx == 4
 
         if is_active:
             border = "1.5px solid rgba(59, 130, 246, 0.85)"
@@ -84,15 +83,8 @@ def render_process_ribbon(
             badge = "READY"
             badge_bg = "rgba(34, 197, 94, 0.18)"
             badge_color = "#86EFAC"
-        elif is_future:
-            border = "1px dashed rgba(148, 163, 184, 0.35)"
-            bg = "rgba(148, 163, 184, 0.04)"
-            title_color = "#94A3B8"
-            badge = "PHASE 3"
-            badge_bg = "rgba(148, 163, 184, 0.14)"
-            badge_color = "#94A3B8"
         else:
-            border = "1px solid rgba(148, 163, 184, 0.26)"
+            border = "1px solid rgba(148, 163, 184, 0.28)"
             bg = "rgba(148, 163, 184, 0.06)"
             title_color = "inherit"
             badge = subtitle.upper()

@@ -34,6 +34,9 @@ from core.engine.optimizer import (
 from core.ips.compiler import compile_ips_to_constraints
 from core.ips.intake import RRTTLLUProfile
 from core.ips.presets import PERSONA_PRESETS, get_preset_by_name
+from core.ledger.contracts import DecisionProposal
+from core.ledger.service import commit_decision
+from core.ledger.simulator import OVERRIDE_THRESHOLD_L1, compute_override_l1_delta
 from core.signals.funnel import evaluate_universe_funnel
 from core.solver.contracts import (
     SOLVER_DISPLAY_NAMES,
@@ -49,7 +52,7 @@ from core.solver.runner import (
     solve_portfolio,
 )
 from core.solver.views import build_policy_prior_weights, infer_risk_aversion_delta
-from db.repository import get_ips_version
+from db.repository import get_ips_version, list_clients, list_ips_versions
 from db.session import DatabaseConfigError, get_session
 from ui.cache import load_market_data_with_sources, load_signal_bus_snapshot
 from ui.charts import (
@@ -667,6 +670,142 @@ def render_quant_sandbox() -> None:
                 }
             )
             st.dataframe(disp_trade, width="stretch", hide_index=True)
+
+        # --- Stage 3 -> Stage 4 Institutional Commit Bridge ---
+        if mandate_mode:
+            st.divider()
+            with st.container(border=True):
+                st.markdown("#### Commit Decision to Stage 4 Ledger (Governance & Shadow NAV)")
+                st.caption(
+                    "Freeze today's 4-spoke Signal Bus snapshot, Policy SAA, Pure System Optimal, and Approved "
+                    "weights into the immutable PostgreSQL Decision Journal."
+                )
+                commit_mode = st.radio(
+                    "Approval Path",
+                    options=[
+                        "Approve Pure System Optimal (0% Override)",
+                        "Apply Discretionary Override (Written Thesis Required)",
+                    ],
+                    horizontal=True,
+                    key=f"stage3_commit_mode_{mandate_widget_key}",
+                )
+
+                approved_weights_commit = dict(primary_result.weights)
+                override_thesis_input = ""
+
+                if commit_mode.startswith("Apply Discretionary"):
+                    edit_seed = pd.DataFrame(
+                        [
+                            {
+                                "Ticker": t,
+                                "Policy SAA %": round(policy_prior_w.get(t, 0.0) * 100.0, 2),
+                                "Pure System %": round(primary_result.weights.get(t, 0.0) * 100.0, 2),
+                                "Approved %": round(primary_result.weights.get(t, 0.0) * 100.0, 2),
+                            }
+                            for t in tickers
+                        ]
+                    )
+                    edited_df = st.data_editor(
+                        edit_seed,
+                        disabled=["Ticker", "Policy SAA %", "Pure System %"],
+                        hide_index=True,
+                        width="stretch",
+                        key=f"stage3_override_editor_{mandate_widget_key}",
+                    )
+                    raw_app_sum = float(edited_df["Approved %"].sum())
+                    if raw_app_sum > 1e-6:
+                        approved_weights_commit = {
+                            str(row["Ticker"]): float(row["Approved %"]) / raw_app_sum
+                            for _, row in edited_df.iterrows()
+                        }
+                    if abs(raw_app_sum - 100.0) > 0.25:
+                        st.caption(f"Edited weights sum to {raw_app_sum:.2f}% — will auto-normalize to 100.0% on commit.")
+                    override_thesis_input = st.text_area(
+                        "Mandatory Override Thesis (Fiduciary Audit Log)",
+                        placeholder="Explain the macro, tax, liquidity, or conviction rationale for overriding Pure System Optimal...",
+                        height=72,
+                        key=f"stage3_override_thesis_{mandate_widget_key}",
+                    )
+
+                live_l1_delta = compute_override_l1_delta(primary_result.weights, approved_weights_commit)
+                needs_thesis = live_l1_delta > OVERRIDE_THRESHOLD_L1
+                cm1, cm2 = st.columns([2.2, 1.4])
+                with cm1:
+                    st.caption(
+                        f"One-Way Override Δ vs. Pure System: **{live_l1_delta:.2%}** "
+                        + ("(Override Flag = TRUE — Thesis Required)" if needs_thesis else "(Within 0.5% Pure System Alignment)")
+                    )
+                with cm2:
+                    c_btn1, c_btn2 = st.columns(2)
+                    with c_btn1:
+                        do_commit = st.button(
+                            "Commit Decision",
+                            type="primary",
+                            use_container_width=True,
+                            key=f"stage3_commit_btn_{mandate_widget_key}",
+                        )
+                    with c_btn2:
+                        if st.button(
+                            "Open Stage 4 →",
+                            type="secondary",
+                            use_container_width=True,
+                            key=f"stage3_open_ledger_{mandate_widget_key}",
+                        ):
+                            st.switch_page("pages/decision_ledger.py")
+
+                if do_commit:
+                    try:
+                        # Resolve DB client_id and ips_version_id from context or client name lookup.
+                        target_name = mandate_title.split("·")[0].strip()
+                        with get_session() as s:
+                            db_clients = list_clients(s)
+                            matched = next(
+                                (c for c in db_clients if c.name.lower() == target_name.lower()),
+                                db_clients[0] if db_clients else None,
+                            )
+                            if matched is None:
+                                raise ValueError("No client record found in PostgreSQL to attach this decision.")
+                            vers = list_ips_versions(s, matched.id)
+                            if not vers:
+                                raise ValueError(f"Client '{matched.name}' has no IPS version in PostgreSQL.")
+
+                            frozen_summary = {
+                                "source_mode": snapshot.source_mode,
+                                "total_bus_assets": snapshot.total_bus_assets,
+                                "solver_method": selected_method.value,
+                                "top_views": [
+                                    f"{' vs '.join(v.target_tickers)} ({v.source_spoke}): {v.raw_signal_summary}"
+                                    for v in (bl_diag.views[:6] if bl_diag else [])
+                                ],
+                            }
+                            proposal = DecisionProposal(
+                                client_id=matched.id,
+                                ips_version_id=vers[0].id,
+                                decision_date=bundle.end_date.date(),
+                                solver_method=selected_method.value,
+                                portfolio_value_usd=portfolio_value,
+                                policy_saa_weights=policy_prior_w,
+                                system_optimal_weights=primary_result.weights,
+                                approved_weights=approved_weights_commit,
+                                est_slippage_bps=slippage_bps,
+                                no_trade_buffer_pct=no_trade_buffer_pct,
+                                signal_as_of_date=snapshot.latest_as_of_date,
+                                signal_snapshot_summary=frozen_summary,
+                                override_thesis=override_thesis_input,
+                            )
+                            rec, nav_metrics = commit_decision(
+                                session=s,
+                                proposal=proposal,
+                                price_history_df=full_history[tickers],
+                                spy_series=full_history["SPY"] if "SPY" in full_history.columns else bundle.benchmark_prices,
+                            )
+                        st.success(
+                            f"Committed Decision `{rec.id[:8]}` for **{matched.name}** "
+                            f"(Override: {'YES' if rec.override_flag else 'NO'}, Friction: {rec.est_friction_bps:.1f} bps, "
+                            f"Total Active Alpha: {nav_metrics.total_active_alpha_bps:+.0f} bps)."
+                        )
+                    except (ValueError, DatabaseConfigError, SQLAlchemyError) as commit_exc:
+                        st.error(f"Could not commit decision: {commit_exc}")
 
     # === TAB 4: EFFICIENT FRONTIER, MONTE CARLO & CORRELATION (PRESERVED + UNCONSTRAINED FALLBACK) ===
     with t_frontier:

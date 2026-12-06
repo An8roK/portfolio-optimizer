@@ -48,5 +48,12 @@ optimizer_page = st.Page(
     url_path="optimizer",
 )
 
-navigation = st.navigation([ips_page, signal_bus_page, optimizer_page], position="top")
+ledger_page = st.Page(
+    "pages/decision_ledger.py",
+    title="4. Decision Ledger",
+    icon="📒",
+    url_path="ledger",
+)
+
+navigation = st.navigation([ips_page, signal_bus_page, optimizer_page, ledger_page], position="top")
 navigation.run()
