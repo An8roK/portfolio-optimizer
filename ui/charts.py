@@ -17,6 +17,11 @@ from core.signals.contracts import (
     MacroRegionSignal,
 )
 from core.signals.funnel import UniverseFunnelResult
+from core.solver.contracts import (
+    BlackLittermanDiagnostics,
+    HorseRaceResult,
+    SolverResult,
+)
 
 # High-contrast palette engineered to stay vivid on both dark and light Streamlit themes.
 PRIMARY = "#3B82F6"
@@ -85,6 +90,7 @@ def plot_efficient_frontier(
     unconstrained_frontier_df: pd.DataFrame | None = None,
     max_volatility_cap: float | None = None,
     show_full_unconstrained_tail: bool = False,
+    active_solver_result: SolverResult | None = None,
 ) -> go.Figure:
     """Plot Monte Carlo cloud, Efficient Frontier (plus optional IPS overlay), CAL, and markers."""
     fig = go.Figure()
@@ -237,6 +243,29 @@ def plot_efficient_frontier(
             )
         )
 
+    if active_solver_result is not None:
+        fig.add_trace(
+            go.Scatter(
+                x=[active_solver_result.annualized_vol],
+                y=[active_solver_result.expected_return],
+                mode="markers",
+                name=f"Active Solver ({active_solver_result.display_name})",
+                marker=dict(
+                    symbol="hexagon",
+                    size=16,
+                    color=EMERALD,
+                    line=dict(color="#FFFFFF", width=1.8),
+                ),
+                hovertemplate=(
+                    f"<b>{active_solver_result.display_name}</b><br>"
+                    "Volatility: %{x:.2%}<br>"
+                    "Expected Return: %{y:.2%}<br>"
+                    f"Sharpe Ratio: {active_solver_result.sharpe_ratio:.2f}<br>"
+                    f"Effective N: {active_solver_result.effective_n:.1f}<extra></extra>"
+                ),
+            )
+        )
+
     _apply_base_layout(
         fig,
         title="Efficient Frontier, Monte Carlo Cloud & Capital Allocation Line",
@@ -356,22 +385,24 @@ def plot_ips_weights(
 
 def plot_correlation_heatmap(corr_matrix: pd.DataFrame) -> go.Figure:
     """Annotated diverging correlation heatmap across the asset basket."""
-    fig = go.Figure(
-        go.Heatmap(
-            z=corr_matrix.to_numpy(dtype=float),
-            x=list(corr_matrix.columns),
-            y=list(corr_matrix.index),
-            zmin=-1.0,
-            zmax=1.0,
-            zmid=0.0,
-            colorscale="RdBu_r",
-            text=np.round(corr_matrix.to_numpy(dtype=float), 2),
-            texttemplate="%{text:.2f}",
-            textfont=dict(size=12),
-            colorbar=dict(title=dict(text="Corr", side="top"), thickness=12, len=0.82),
-            hovertemplate="%{y} vs %{x}<br>Correlation: %{z:.3f}<extra></extra>",
-        )
+    show_cell_text = len(corr_matrix) <= 14
+    heatmap_kwargs: dict = dict(
+        z=corr_matrix.to_numpy(dtype=float),
+        x=list(corr_matrix.columns),
+        y=list(corr_matrix.index),
+        zmin=-1.0,
+        zmax=1.0,
+        zmid=0.0,
+        colorscale="RdBu_r",
+        colorbar=dict(title=dict(text="Corr", side="top"), thickness=12, len=0.82),
+        hovertemplate="%{y} vs %{x}<br>Correlation: %{z:.3f}<extra></extra>",
     )
+    if show_cell_text:
+        heatmap_kwargs["text"] = np.round(corr_matrix.to_numpy(dtype=float), 2)
+        heatmap_kwargs["texttemplate"] = "%{text:.2f}"
+        heatmap_kwargs["textfont"] = dict(size=12)
+
+    fig = go.Figure(go.Heatmap(**heatmap_kwargs))
 
     _apply_base_layout(
         fig,
@@ -1421,5 +1452,300 @@ def plot_etf_risk_return_duration(
     fig.update_layout(
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
         margin=dict(l=62, r=30, t=82, b=52),
+    )
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 Glass-Box Signal-to-View Bridge & Multi-Solver Horse Race Charts
+# ---------------------------------------------------------------------------
+
+
+def plot_bl_prior_vs_posterior(diag: BlackLittermanDiagnostics) -> go.Figure:
+    """Dumbbell comparison of Reverse MVO Equilibrium Returns (Pi) vs. BL Posterior (mu_BL)."""
+    fig = go.Figure()
+    tickers = list(diag.implied_returns_pi.keys())
+    if not tickers:
+        return _apply_base_layout(fig, title="Reverse MVO Prior vs. BL Posterior Returns", height=400)
+
+    # Order by largest absolute tilt first so signal-moved assets stand out cleanly.
+    ordered = sorted(
+        tickers,
+        key=lambda t: (abs(diag.return_deltas.get(t, 0.0)), diag.posterior_returns_mu.get(t, 0.0)),
+        reverse=True,
+    )[:18]
+    ordered = list(reversed(ordered))
+
+    pis = [diag.implied_returns_pi[t] for t in ordered]
+    posts = [diag.posterior_returns_mu[t] for t in ordered]
+    deltas = [diag.return_deltas.get(t, 0.0) for t in ordered]
+
+    # Connector lines illustrating exact shift from Pi -> mu_BL.
+    for t, pi_v, post_v, d_v in zip(ordered, pis, posts, deltas):
+        line_col = EMERALD if d_v > 1e-5 else (CRIMSON if d_v < -1e-5 else SLATE)
+        fig.add_trace(
+            go.Scatter(
+                x=[pi_v, post_v],
+                y=[t, t],
+                mode="lines",
+                line=dict(color=line_col, width=3.0),
+                showlegend=False,
+                hoverinfo="skip",
+            )
+        )
+
+    fig.add_trace(
+        go.Scatter(
+            x=pis,
+            y=ordered,
+            mode="markers",
+            name="Reverse MVO Prior (Π)",
+            marker=dict(size=10, color=SLATE, symbol="circle", line=dict(width=1.2, color="#FFFFFF")),
+            hovertemplate="<b>%{y}</b><br>Prior Equilibrium Π: %{x:.2%}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=posts,
+            y=ordered,
+            mode="markers+text",
+            name="BL Signal Posterior (μ_BL)",
+            text=[f"{d * 10_000:+.0f} bps" if abs(d) >= 1e-4 else "" for d in deltas],
+            textposition="middle right",
+            textfont=dict(size=10),
+            marker=dict(
+                size=11,
+                color=[EMERALD if d > 1e-5 else (CRIMSON if d < -1e-5 else PRIMARY) for d in deltas],
+                symbol="diamond",
+                line=dict(width=1.2, color="#FFFFFF"),
+            ),
+            customdata=[d * 10_000 for d in deltas],
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Posterior Return μ_BL: <b>%{x:.2%}</b><br>"
+                "Signal Tilt: %{customdata:+.0f} bps<extra></extra>"
+            ),
+        )
+    )
+
+    _apply_base_layout(
+        fig,
+        title=f"Glass-Box Signal Bridge — Prior Equilibrium (Π) vs. BL Posterior (δ={diag.risk_aversion_delta:.2f}, τ={diag.tau:.2f})",
+        height=max(390, 28 * len(ordered) + 120),
+        xaxis_title="Annualized Expected Return",
+        yaxis_title=None,
+    )
+    fig.update_xaxes(tickformat=".1%")
+    fig.update_layout(
+        title=dict(y=0.97, yanchor="top"),
+        margin=dict(l=72, r=76, t=82, b=52),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+    )
+    return fig
+
+
+def plot_weights_vs_risk_contribution(result: SolverResult) -> go.Figure:
+    """Side-by-side Portfolio Weight (%) vs. Volatility Risk Contribution (%) per active asset."""
+    fig = go.Figure()
+    active = [
+        t for t, w in result.weights.items() if w > 0.002 or abs(result.risk_contributions.get(t, 0.0)) > 0.002
+    ]
+    if not active:
+        active = list(result.weights.keys())
+    ordered = sorted(active, key=lambda t: result.weights.get(t, 0.0), reverse=True)[:16]
+    ordered = list(reversed(ordered))
+
+    w_vals = [result.weights.get(t, 0.0) for t in ordered]
+    rc_vals = [result.risk_contributions.get(t, 0.0) for t in ordered]
+
+    fig.add_trace(
+        go.Bar(
+            y=ordered,
+            x=w_vals,
+            orientation="h",
+            name="Capital Weight (%)",
+            marker=dict(color=PRIMARY),
+            hovertemplate="<b>%{y}</b><br>Capital Weight: %{x:.2%}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            y=ordered,
+            x=rc_vals,
+            orientation="h",
+            name="Risk Contribution (%)",
+            marker=dict(color=AMBER),
+            hovertemplate="<b>%{y}</b><br>Risk Contribution: %{x:.2%}<extra></extra>",
+        )
+    )
+
+    _apply_base_layout(
+        fig,
+        title=f"Capital Weight vs. Risk Contribution — {result.display_name}",
+        height=max(380, 32 * len(ordered) + 120),
+        xaxis_title="Share of Portfolio Capital / Total Risk",
+        yaxis_title=None,
+    )
+    fig.update_xaxes(tickformat=".0%")
+    fig.update_layout(
+        barmode="group",
+        title=dict(y=0.97, yanchor="top"),
+        margin=dict(l=72, r=32, t=82, b=52),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+    )
+    return fig
+
+
+def plot_solver_horse_race_weights(horse_race: HorseRaceResult) -> go.Figure:
+    """Annotated multi-solver allocation heatmap comparing all 6 discrete methods side-by-side."""
+    fig = go.Figure()
+    if not horse_race.results:
+        return _apply_base_layout(fig, title="Solver Horse Race — Weight Matrix", height=380)
+
+    methods = list(horse_race.results.values())
+    all_tickers = sorted({t for r in methods for t in r.weights.keys()})
+    # Keep top 18 tickers by max weight across all 6 solvers so heatmap remains crisp.
+    ranked_tickers = sorted(
+        all_tickers,
+        key=lambda t: max(r.weights.get(t, 0.0) for r in methods),
+        reverse=True,
+    )[:18]
+
+    y_labels = [r.display_name for r in methods]
+    z_mat = np.array(
+        [[r.weights.get(t, 0.0) for t in ranked_tickers] for r in methods],
+        dtype=float,
+    )
+
+    fig.add_trace(
+        go.Heatmap(
+            z=z_mat,
+            x=ranked_tickers,
+            y=y_labels,
+            zmin=0.0,
+            zmax=max(float(z_mat.max()), 0.10),
+            colorscale="Blues",
+            text=np.where(z_mat >= 0.005, np.char.add(np.round(z_mat * 100.0, 1).astype(str), "%"), "—"),
+            texttemplate="%{text}",
+            textfont=dict(size=11),
+            colorbar=dict(title=dict(text="Weight", side="top"), tickformat=".0%", thickness=12),
+            hovertemplate="<b>%{y}</b><br>Ticker: %{x}<br>Allocation: %{z:.2%}<extra></extra>",
+        )
+    )
+
+    _apply_base_layout(
+        fig,
+        title="Multi-Solver Allocation Heatmap (6 Discrete Methods × Active Universe)",
+        height=max(360, 48 * len(methods) + 120),
+        xaxis_title="Asset Ticker",
+        yaxis_title=None,
+    )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(showgrid=False, autorange="reversed")
+    fig.update_layout(margin=dict(l=215, r=52, t=68, b=56))
+    return fig
+
+
+def plot_solver_horse_race_scatter(
+    horse_race: HorseRaceResult,
+    max_volatility_cap: float | None = None,
+) -> go.Figure:
+    """Risk vs. Return scatter contrasting all 6 discrete solvers with Effective N bubble sizing."""
+    fig = go.Figure()
+    if not horse_race.results:
+        return _apply_base_layout(fig, title="Solver Horse Race — Risk vs. Return", height=420)
+
+    methods = list(horse_race.results.values())
+    pos_map = _assign_collision_free_textpositions(
+        [(r.method.value, float(r.annualized_vol), float(r.expected_return)) for r in methods],
+        proximity_threshold=0.18,
+    )
+
+    palette = {
+        "bl_mvo": EMERALD,
+        "classic_mvo": PRIMARY,
+        "gmv": TEAL,
+        "risk_parity": AMBER,
+        "hrp": VIOLET,
+        "reverse_mvo": SLATE,
+    }
+
+    short_labels = {
+        "bl_mvo": "BL MVO",
+        "classic_mvo": "Classic MVO",
+        "gmv": "GMV",
+        "risk_parity": "Risk Parity",
+        "hrp": "HRP",
+        "reverse_mvo": "Reverse MVO",
+    }
+
+    for r in methods:
+        is_primary = r.method == horse_race.primary_method
+        text_pos = pos_map.get(r.method.value, "top center")
+        # Nudge Classic MVO (or any solver sitting directly on the vol cap) to bottom left to avoid vline collision.
+        if (
+            max_volatility_cap is not None
+            and abs(r.annualized_vol - max_volatility_cap) <= 0.012
+            and r.method.value == "classic_mvo"
+        ):
+            text_pos = "bottom left"
+        fig.add_trace(
+            go.Scatter(
+                x=[r.annualized_vol],
+                y=[r.expected_return],
+                mode="markers+text",
+                name=r.display_name + (" ★" if is_primary else ""),
+                text=[short_labels.get(r.method.value, r.display_name)],
+                textposition=text_pos,
+                textfont=dict(size=11),
+                marker=dict(
+                    symbol="star" if is_primary else "circle",
+                    size=20 if is_primary else min(max(11.0 + r.effective_n * 0.9, 12.0), 22.0),
+                    color=palette.get(r.method.value, PRIMARY),
+                    line=dict(width=2.0 if is_primary else 1.2, color="#FFFFFF"),
+                ),
+                hovertemplate=(
+                    f"<b>{r.display_name}</b><br>"
+                    "Annualized Volatility: %{x:.2%}<br>"
+                    "Expected Return: %{y:.2%}<br>"
+                    f"Sharpe Ratio: {r.sharpe_ratio:.2f}<br>"
+                    f"Effective N: {r.effective_n:.1f} | Turnover: {r.turnover_one_way:.1%}<extra></extra>"
+                ),
+            )
+        )
+
+    if max_volatility_cap is not None:
+        fig.add_vline(
+            x=max_volatility_cap,
+            line_width=2.0,
+            line_dash="dashdot",
+            line_color=CRIMSON,
+            annotation_text=f"IPS Vol Cap ({max_volatility_cap:.2%})",
+            annotation_position="top left",
+            annotation_xshift=-8,
+            annotation_font=dict(size=11, color=CRIMSON),
+        )
+
+    _apply_base_layout(
+        fig,
+        title="Solver Horse Race — Risk vs. Return (★ = Active Method, Size = Diversification Effective N)",
+        height=470,
+        xaxis_title="Annualized Portfolio Volatility",
+        yaxis_title="Annualized Expected Return",
+    )
+    fig.update_xaxes(tickformat=".1%", rangemode="tozero")
+    fig.update_yaxes(tickformat=".1%")
+    fig.update_layout(
+        title=dict(y=0.97, yanchor="top"),
+        margin=dict(l=64, r=32, t=60, b=95),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.28,
+            xanchor="left",
+            x=0.0,
+            bgcolor="rgba(0,0,0,0)",
+            font=dict(size=11),
+        ),
     )
     return fig

@@ -69,6 +69,7 @@ def _build_presets() -> tuple[PersonaPreset, ...]:
         rebalance_cadence="Quarterly",
         glidepath_enabled=True,
         archetype_name="Early-Career US Tech Accumulator",
+        optimization_method="bl_mvo",
     )
     maya_v2 = maya_v1.model_copy(
         update={
@@ -129,6 +130,7 @@ def _build_presets() -> tuple[PersonaPreset, ...]:
         rebalance_cadence="Quarterly",
         glidepath_enabled=True,
         archetype_name="Pre-Retirement Preservation Couple",
+        optimization_method="risk_parity",
     )
 
     # 3. Pacific Coast STEM Foundation — Perpetual Institutional Endowment
@@ -175,6 +177,7 @@ def _build_presets() -> tuple[PersonaPreset, ...]:
         rebalance_cadence="Quarterly",
         glidepath_enabled=False,
         archetype_name="Perpetual Institutional Endowment",
+        optimization_method="bl_mvo",
     )
 
     # 4. Arjun & Priya Nair — Cross-Border US & India Wealth Builder
@@ -222,6 +225,7 @@ def _build_presets() -> tuple[PersonaPreset, ...]:
         rebalance_cadence="Quarterly",
         glidepath_enabled=True,
         archetype_name="Cross-Border US & India Wealth Builder",
+        optimization_method="bl_mvo",
     )
 
     # 5. Devon Brooks — Global Macro Tactical Alpha Seeker
@@ -266,6 +270,7 @@ def _build_presets() -> tuple[PersonaPreset, ...]:
         rebalance_cadence="Monthly",
         glidepath_enabled=True,
         archetype_name="Global Macro Tactical Alpha Seeker",
+        optimization_method="bl_mvo",
     )
 
     # 6. Elena Morales — Short-Horizon Capital Reserve
@@ -313,6 +318,7 @@ def _build_presets() -> tuple[PersonaPreset, ...]:
         rebalance_cadence="Quarterly",
         glidepath_enabled=True,
         archetype_name="Short-Horizon Capital Reserve",
+        optimization_method="gmv",
     )
 
     # 7. Daniel Kim — Low-Cost Passive Policy Benchmark
@@ -357,6 +363,7 @@ def _build_presets() -> tuple[PersonaPreset, ...]:
         rebalance_cadence="Threshold-Only",
         glidepath_enabled=True,
         archetype_name="Low-Cost Passive Policy Benchmark",
+        optimization_method="reverse_mvo",
     )
 
     return (

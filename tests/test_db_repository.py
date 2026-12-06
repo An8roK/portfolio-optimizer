@@ -114,12 +114,14 @@ def test_legacy_rrttllu_and_constraint_spec_json_deserializes_cleanly(tmp_path: 
         assert profile.credit_veto_tier == "ELEVATED"
         assert profile.max_satellite_holdings == 10
         assert profile.min_factor_coverage_pct == 50.0
+        assert profile.optimization_method == "bl_mvo"
         assert len(profile.eligible_asset_classes) == 5
         assert len(profile.eligible_markets) == 4
 
         assert spec.horizon_type == "FINITE"
         assert spec.credit_veto_tier == "ELEVATED"
         assert spec.max_satellite_holdings == 10
+        assert spec.optimization_method == "bl_mvo"
 
 
 def test_repository_versioning_snapshot_and_rebalance_audit(tmp_path: Path) -> None:
