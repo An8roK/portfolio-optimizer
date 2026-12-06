@@ -849,6 +849,71 @@ def plot_risk_glidepath(glidepath_df: pd.DataFrame, profile: RRTTLLUProfile) -> 
     return fig
 
 
+def _assign_collision_free_textpositions(
+    points: list[tuple[str, float, float]],
+    proximity_threshold: float = 0.14,
+) -> dict[str, str]:
+    """Deterministically assign Plotly textposition per label to prevent overlapping markers."""
+    if not points:
+        return {}
+    xs = np.array([p[1] for p in points], dtype=float)
+    ys = np.array([p[2] for p in points], dtype=float)
+    x_span = max(float(xs.max() - xs.min()), 1e-6)
+    y_span = max(float(ys.max() - ys.min()), 1e-6)
+    norm_coords = {
+        code: ((x - float(xs.min())) / x_span, (y - float(ys.min())) / y_span)
+        for code, x, y in points
+    }
+
+    # Candidate positions with approximate unit offset vectors in normalized plot space.
+    candidates: tuple[tuple[str, float, float], ...] = (
+        ("top center", 0.0, 1.0),
+        ("bottom center", 0.0, -1.0),
+        ("middle right", 1.0, 0.0),
+        ("middle left", -1.0, 0.0),
+        ("top right", 0.75, 0.75),
+        ("bottom left", -0.75, -0.75),
+        ("top left", -0.75, 0.75),
+        ("bottom right", 0.75, -0.75),
+    )
+
+    assigned: dict[str, str] = {}
+    ordered_codes = sorted(norm_coords.keys(), key=lambda c: (norm_coords[c][1], norm_coords[c][0], c))
+
+    for code in ordered_codes:
+        cx, cy = norm_coords[code]
+        neighbors = [
+            other
+            for other in ordered_codes
+            if other != code
+            and np.hypot(cx - norm_coords[other][0], cy - norm_coords[other][1]) <= proximity_threshold
+        ]
+        if not neighbors:
+            assigned[code] = "top center"
+            continue
+
+        used_by_neighbors = {assigned[n] for n in neighbors if n in assigned}
+        # Score each candidate by clearance from nearby points and avoid repeating a neighbor's slot.
+        best_pos = "top center"
+        best_score = -1e9
+        label_r = 0.06
+        for pos_name, dx, dy in candidates:
+            lx = cx + dx * label_r
+            ly = cy + dy * label_r
+            min_dist = min(
+                float(np.hypot(lx - norm_coords[n][0], ly - norm_coords[n][1]))
+                for n in neighbors
+            )
+            penalty = -0.08 if pos_name in used_by_neighbors else 0.0
+            score = min_dist + penalty
+            if score > best_score:
+                best_score = score
+                best_pos = pos_name
+        assigned[code] = best_pos
+
+    return assigned
+
+
 def plot_macro_quadrant(
     regions: list[MacroRegionSignal],
     active_region_codes: set[str],
@@ -869,6 +934,11 @@ def plot_macro_quadrant(
         "Deep Contraction / Trough": ROSE,
     }
 
+    # Compute collision-aware label slots across ALL regions so nearby points (e.g. IND & GLOBAL_SYNC) never collide.
+    pos_map = _assign_collision_free_textpositions(
+        [(r.region_code, float(r.cycle_velocity), float(r.rec_prob_12m)) for r in regions]
+    )
+
     # Quadrant guide lines
     fig.add_vline(x=0.0, line_width=1.2, line_dash="dash", line_color=AXIS_LINE_COLOR)
     fig.add_hline(y=0.25, line_width=1.2, line_dash="dash", line_color=AXIS_LINE_COLOR)
@@ -887,7 +957,7 @@ def plot_macro_quadrant(
                 mode="markers+text",
                 name=group_label,
                 text=[r.region_code for r in subset],
-                textposition="top center",
+                textposition=[pos_map.get(r.region_code, "top center") for r in subset],
                 textfont=dict(size=11 if in_mandate else 10),
                 marker=dict(
                     size=[18 if in_mandate else 11 for _ in subset],

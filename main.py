@@ -14,7 +14,7 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-        .block-container { padding-top: 1.15rem; padding-bottom: 2rem; }
+        .block-container { padding-top: 4.1rem; padding-bottom: 2rem; }
         div[data-testid="stMetric"] {
             background-color: rgba(148, 163, 184, 0.07);
             border: 1px solid rgba(148, 163, 184, 0.22);

@@ -100,15 +100,15 @@ def render_process_ribbon(
             badge_color = "#94A3B8"
 
         cards_html.append(
-            f'<div style="flex:1; min-width:165px; border:{border}; background:{bg}; '
-            f'border-radius:10px; padding:0.52rem 0.76rem; display:flex; flex-direction:column; gap:0.18rem; '
-            f'font-family:Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif;">'
+            f'<div style="flex:1; min-width:170px; box-sizing:border-box; border:{border}; background:{bg}; '
+            f'border-radius:10px; padding:0.58rem 0.80rem; display:flex; flex-direction:column; gap:0.24rem; '
+            f'line-height:1.35; font-family:Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif;">'
             f'<div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem;">'
-            f'<span style="font-weight:650; font-size:0.82rem; color:{title_color};">{html.escape(label)}</span>'
-            f'<span style="font-size:0.64rem; font-weight:700; letter-spacing:0.04em; padding:0.10rem 0.42rem; '
-            f'border-radius:999px; background:{badge_bg}; color:{badge_color};">{html.escape(badge)}</span>'
+            f'<span style="font-weight:650; font-size:0.83rem; line-height:1.3; color:{title_color};">{html.escape(label)}</span>'
+            f'<span style="font-size:0.64rem; font-weight:700; letter-spacing:0.04em; padding:0.12rem 0.44rem; '
+            f'line-height:1.2; border-radius:999px; background:{badge_bg}; color:{badge_color}; white-space:nowrap;">{html.escape(badge)}</span>'
             f'</div>'
-            f'<span style="font-size:0.73rem; opacity:0.74;">{html.escape(subtitle)}</span>'
+            f'<span style="font-size:0.74rem; line-height:1.3; opacity:0.76;">{html.escape(subtitle)}</span>'
             f'</div>'
         )
 
@@ -120,10 +120,10 @@ def render_process_ribbon(
             else ""
         )
         mandate_bar = (
-            '<div style="margin-top:0.45rem; font-size:0.80rem; display:flex; flex-wrap:wrap; '
-            'align-items:center; gap:0.45rem; opacity:0.92; '
+            '<div style="margin-top:0.50rem; font-size:0.80rem; line-height:1.35; box-sizing:border-box; '
+            'display:flex; flex-wrap:wrap; align-items:center; gap:0.45rem; opacity:0.92; '
             'font-family:Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif;">'
-            '<span style="padding:0.12rem 0.52rem; border-radius:999px; font-weight:650; '
+            '<span style="padding:0.14rem 0.54rem; border-radius:999px; font-weight:650; line-height:1.2; '
             'background:rgba(20, 184, 166, 0.16); border:1px solid rgba(20, 184, 166, 0.38); '
             'color:#2DD4BF;">ACTIVE MANDATE</span>'
             f'<span><strong>{html.escape(mandate_label)}</strong>{funnel_part}</span>'
@@ -131,8 +131,9 @@ def render_process_ribbon(
         )
 
     ribbon_html = (
-        '<div style="margin-bottom:0.55rem;">'
-        '<div style="display:flex; flex-wrap:wrap; gap:0.55rem; align-items:stretch;">'
+        '<div style="margin-top:0.35rem; margin-bottom:0.65rem; padding-top:0.15rem; '
+        'box-sizing:border-box; line-height:1.35;">'
+        '<div style="display:flex; flex-wrap:wrap; gap:0.55rem; align-items:stretch; box-sizing:border-box;">'
         f'{"".join(cards_html)}'
         '</div>'
         f'{mandate_bar}'
