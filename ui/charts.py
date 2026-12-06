@@ -385,22 +385,24 @@ def plot_ips_weights(
 
 def plot_correlation_heatmap(corr_matrix: pd.DataFrame) -> go.Figure:
     """Annotated diverging correlation heatmap across the asset basket."""
-    fig = go.Figure(
-        go.Heatmap(
-            z=corr_matrix.to_numpy(dtype=float),
-            x=list(corr_matrix.columns),
-            y=list(corr_matrix.index),
-            zmin=-1.0,
-            zmax=1.0,
-            zmid=0.0,
-            colorscale="RdBu_r",
-            text=np.round(corr_matrix.to_numpy(dtype=float), 2),
-            texttemplate="%{text:.2f}",
-            textfont=dict(size=12),
-            colorbar=dict(title=dict(text="Corr", side="top"), thickness=12, len=0.82),
-            hovertemplate="%{y} vs %{x}<br>Correlation: %{z:.3f}<extra></extra>",
-        )
+    show_cell_text = len(corr_matrix) <= 14
+    heatmap_kwargs: dict = dict(
+        z=corr_matrix.to_numpy(dtype=float),
+        x=list(corr_matrix.columns),
+        y=list(corr_matrix.index),
+        zmin=-1.0,
+        zmax=1.0,
+        zmid=0.0,
+        colorscale="RdBu_r",
+        colorbar=dict(title=dict(text="Corr", side="top"), thickness=12, len=0.82),
+        hovertemplate="%{y} vs %{x}<br>Correlation: %{z:.3f}<extra></extra>",
     )
+    if show_cell_text:
+        heatmap_kwargs["text"] = np.round(corr_matrix.to_numpy(dtype=float), 2)
+        heatmap_kwargs["texttemplate"] = "%{text:.2f}"
+        heatmap_kwargs["textfont"] = dict(size=12)
+
+    fig = go.Figure(go.Heatmap(**heatmap_kwargs))
 
     _apply_base_layout(
         fig,
@@ -1679,6 +1681,14 @@ def plot_solver_horse_race_scatter(
 
     for r in methods:
         is_primary = r.method == horse_race.primary_method
+        text_pos = pos_map.get(r.method.value, "top center")
+        # Nudge Classic MVO (or any solver sitting directly on the vol cap) to bottom left to avoid vline collision.
+        if (
+            max_volatility_cap is not None
+            and abs(r.annualized_vol - max_volatility_cap) <= 0.012
+            and r.method.value == "classic_mvo"
+        ):
+            text_pos = "bottom left"
         fig.add_trace(
             go.Scatter(
                 x=[r.annualized_vol],
@@ -1686,7 +1696,7 @@ def plot_solver_horse_race_scatter(
                 mode="markers+text",
                 name=r.display_name + (" ★" if is_primary else ""),
                 text=[short_labels.get(r.method.value, r.display_name)],
-                textposition=pos_map.get(r.method.value, "top center"),
+                textposition=text_pos,
                 textfont=dict(size=11),
                 marker=dict(
                     symbol="star" if is_primary else "circle",
@@ -1711,14 +1721,15 @@ def plot_solver_horse_race_scatter(
             line_dash="dashdot",
             line_color=CRIMSON,
             annotation_text=f"IPS Vol Cap ({max_volatility_cap:.2%})",
-            annotation_position="top right",
+            annotation_position="top left",
+            annotation_xshift=-8,
             annotation_font=dict(size=11, color=CRIMSON),
         )
 
     _apply_base_layout(
         fig,
         title="Solver Horse Race — Risk vs. Return (★ = Active Method, Size = Diversification Effective N)",
-        height=440,
+        height=470,
         xaxis_title="Annualized Portfolio Volatility",
         yaxis_title="Annualized Expected Return",
     )
@@ -1726,11 +1737,11 @@ def plot_solver_horse_race_scatter(
     fig.update_yaxes(tickformat=".1%")
     fig.update_layout(
         title=dict(y=0.97, yanchor="top"),
-        margin=dict(l=64, r=32, t=78, b=78),
+        margin=dict(l=64, r=32, t=60, b=95),
         legend=dict(
             orientation="h",
             yanchor="top",
-            y=-0.20,
+            y=-0.28,
             xanchor="left",
             x=0.0,
             bgcolor="rgba(0,0,0,0)",
