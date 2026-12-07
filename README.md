@@ -67,6 +67,20 @@ A production **4-Stage Institutional Portfolio Construction, Governance & Replay
 
 ---
 
+## 4-Stage Visual Walkthrough (Live Production · Dark Theme)
+
+> **End-to-End Flow:** `IPS Policy & Funnel` → `4-Spoke Signal Bus` → `Multi-Solver BL Engine` → `Decision Ledger & Causal Replay`
+
+| **Stage 1: IPS Studio & Subtractive Funnel (`/`)** | **Stage 2: 4-Spoke Signal Bus Telemetry (`/signals`)** |
+| :---: | :---: |
+| ![Stage 1: IPS Studio](screenshots/stage1_ips_studio.png) | ![Stage 2: 4-Spoke Signal Bus](screenshots/stage2_signal_bus.png) |
+| *RRTTLLU policy intake, 4/4 live BigQuery bus pill, KPI strip, 220-asset Subtractive Universe Funnel & horizon Risk Glidepath.* | *Live BigQuery Gold freshness & DQ cards (Macro, Equity, Credit, Core ETFs), Active Mandate Lens & 13-region Macro Quadrant.* |
+| **Stage 3: Glass-Box Multi-Solver Engine (`/optimizer`)** | **Stage 4: Decision Journal & Shadow NAV Ledger (`/ledger`)** |
+| ![Stage 3: Multi-Solver Engine](screenshots/stage3_multi_solver.png) | ![Stage 4: Decision Ledger & Shadow NAV](screenshots/stage4_decision_ledger.png) |
+| *Mandate-mode Black-Litterman MVO KPIs (`CLARABEL` + Ledoit-Wolf) & transparent Reverse MVO Prior (`Pi`) vs. Signal Posterior (`mu_BL`) dumbbell.* | *3-Curve Mark-to-Market Shadow NAV (`Policy SAA`, `Pure System`, `Discretionary` + `SPY`) decomposing System Signal Alpha vs. Human Override Alpha.* |
+
+---
+
 ## 6-Method Discrete Optimization Registry (`core/solver/`)
 
 Every registered solver consumes the exact same typed `OptimizationRequest` and `ConstraintSpec`, enabling apples-to-apples side-by-side benchmarking in the **Solver Horse Race**:
